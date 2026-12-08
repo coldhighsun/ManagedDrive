@@ -84,4 +84,21 @@ public sealed class MainViewModelCliPasswordLengthTests : ViewModelTestBase
         Assert.Equal(Loc.Format("Val.PasswordTooLong", CreateDiskOptionsBuilder.MaxPasswordLength), message);
         Assert.Empty(viewModel.Disks);
     }
+
+    /// <summary>
+    /// <c>create</c> refuses an image that would live on the disk it persists.
+    /// </summary>
+    [Fact]
+    public async Task CreateByOptionsAsync_ImageOnTheNewDisk_IsRefusedWithoutMounting()
+    {
+        var viewModel = CreateViewModel(CreateStore());
+        var mountPoint = Directory.CreateDirectory(Path.Combine(Dir, "mnt")).FullName;
+
+        var (success, message) = await viewModel.CreateByOptionsAsync(
+            mountPoint, 64UL * 1024 * 1024, volumeLabel: null, Path.Combine(mountPoint, "data.mdr"), password: null);
+
+        Assert.False(success);
+        Assert.Equal(Loc.Get("Val.ImagePathOnRamDisk"), message);
+        Assert.Empty(viewModel.Disks);
+    }
 }

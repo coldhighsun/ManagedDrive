@@ -342,17 +342,17 @@ public sealed partial class MainViewModel
         imagePath = string.IsNullOrWhiteSpace(imagePath) ? null : imagePath.Trim();
         if (imagePath != null)
         {
-            if (!CreateDiskOptionsBuilder.IsValidImagePath(imagePath))
+            var imagePathError = CreateDiskOptionsBuilder.ValidateImagePath(imagePath, mountPoint, otherDisks) switch
             {
-                return (false, Loc.Get("Val.BadImagePath"));
-            }
-
-            var availability = CreateDiskOptionsBuilder.ValidateImagePathAvailable(imagePath, otherDisks);
-            if (availability != CreateDiskValidationError.None)
+                CreateDiskValidationError.None => null,
+                CreateDiskValidationError.BadImagePath => "Val.BadImagePath",
+                CreateDiskValidationError.ImagePathIsSnapshot => "Val.ImagePathIsSnapshot",
+                CreateDiskValidationError.ImagePathOnRamDisk => "Val.ImagePathOnRamDisk",
+                _ => "Val.ImagePathInUse",
+            };
+            if (imagePathError is not null)
             {
-                return (false, availability == CreateDiskValidationError.ImagePathIsSnapshot
-                    ? Loc.Get("Val.ImagePathIsSnapshot")
-                    : Loc.Get("Val.ImagePathInUse"));
+                return (false, Loc.Get(imagePathError));
             }
         }
 
