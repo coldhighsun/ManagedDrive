@@ -581,6 +581,128 @@ public sealed class DiskImageSerializerIncrementalTests
     }
 
     /// <summary>
+    /// Another image at the same path, matching in every setting, is never mixed into the save.
+    /// </summary>
+    /// <param name="encrypted">Whether both images are encrypted, each under its own key.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_ImageReplacedByAnotherOne_RewritesInFull(bool encrypted)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid()}.mdr");
+        try
+        {
+            ImageEncryptionInfo? NewKey() => encrypted ? new("s3cret", DiskImageSerializer.GenerateCek()) : null;
+            FileNodeMap NewMap(string content)
+            {
+                var result = new FileNodeMap();
+                result.Add("\\", MakeDir());
+                result.Add("\\A.txt", MakeFile(System.Text.Encoding.UTF8.GetBytes(content)));
+                return result;
+            }
+
+            var map = NewMap("mine");
+            var key = NewKey();
+            DiskImageSerializer.SaveSegmentedIncrementalForTest(map, 1024 * 1024, "Label", path,
+                1, key, segmentTargetBytes: 1);
+            DiskImageSerializer.SaveSegmentedForTest(NewMap("else"), 1024 * 1024, "Label", path, 1, NewKey(), 1);
+
+            DiskImageSerializer.SaveSegmentedIncrementalForTest(map, 1024 * 1024, "Label", path,
+                1, key, segmentTargetBytes: 1);
+
+            var loaded = DiskImageSerializer.Load(path, out _, out _, encrypted ? "s3cret" : null, out _);
+            Assert.True(loaded.TryGet("\\A.txt", out var node));
+            Assert.Equal("mine"u8.ToArray(), node!.FileData!.ToArray((long)node.FileInfo.FileSize));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// A save cancelled while segments are being written leaves the old image and no temporary file.
+    /// </summary>
+    [Fact]
+    public void Save_CancelledWhileWriting_KeepsTheOldImageAndRemovesTheTempFile()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid()}.mdr");
+        try
+        {
+            var map = new FileNodeMap();
+            map.Add("\\", MakeDir());
+            var files = Enumerable.Range(0, 100).Select(i => MakeFile([(byte)i])).ToList();
+            for (var i = 0; i < files.Count; i++)
+            {
+                map.Add($"\\File{i:D3}.bin", files[i]);
+            }
+
+            DiskImageSerializer.SaveSegmentedIncrementalForTest(map, 1024 * 1024, "Label", path,
+                1, encryption: null, segmentTargetBytes: 1);
+            var before = File.ReadAllBytes(path);
+            files.ForEach(file => file.ContentVersion++);
+
+            Assert.Throws<OperationCanceledException>(() =>
+                DiskImageSerializer.SaveSegmentedIncrementalForTest(map, 1024 * 1024, "Label", path,
+                    1, encryption: null, segmentTargetBytes: 1,
+                    new DelegateProgress(_ => throw new OperationCanceledException())));
+
+            Assert.Equal(before, File.ReadAllBytes(path));
+            Assert.False(File.Exists(path + ".tmp"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// A cancellation arriving with the report that follows the replacement is too late to count.
+    /// </summary>
+    [Fact]
+    public void Save_CancelledByTheReportAfterReplacing_Succeeds()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid()}.mdr");
+        try
+        {
+            // An empty map has no segments, so the only report is the one after the replacement.
+            DiskImageSerializer.SaveSegmentedIncrementalForTest(new FileNodeMap(), 1024 * 1024, "Label", path,
+                1, encryption: null, segmentTargetBytes: 1,
+                new DelegateProgress(_ => throw new OperationCanceledException()));
+
+            Assert.True(File.Exists(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// Segments in flight are bounded by count and by size, and one oversized segment still runs.
+    /// </summary>
+    /// <param name="inFlight">Segments in flight.</param>
+    /// <param name="inFlightMegabytes">Their content size.</param>
+    /// <param name="nextMegabytes">The next segment's content size.</param>
+    /// <param name="expected">Whether the next segment must wait.</param>
+    [Theory]
+    [InlineData(0, 0, 1024, false)]
+    [InlineData(1, 4, 4, false)]
+    [InlineData(4, 16, 4, true)]
+    [InlineData(1, 200, 100, true)]
+    [InlineData(1, 1024, 4, true)]
+    public void MustDrainBeforeNextSegment_CountOrSizeLimit_IsRespected(
+        int inFlight, int inFlightMegabytes, int nextMegabytes, bool expected)
+    {
+        const long Megabyte = 1024 * 1024;
+
+        var result = DiskImageSerializer.MustDrainBeforeNextSegment(
+            inFlight, window: 4, inFlightMegabytes * Megabyte, nextMegabytes * Megabyte);
+
+        Assert.Equal(expected, result);
+    }
+
+    /// <summary>
     /// Progress sink that runs a callback synchronously on the reporting thread, unlike
     /// <see cref="Progress{T}"/>, so a test can act at an exact point in a save.
     /// </summary>

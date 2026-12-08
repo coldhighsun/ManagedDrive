@@ -193,6 +193,23 @@ public static class DiskImageSerializer
     /// </summary>
     private const long SegmentTargetBytes = 4L * 1024 * 1024;
 
+    /// <summary>
+    /// How much node content the segments being built or waiting to be written may hold together
+    /// during a save. A segment bigger than this on its own is built with nothing else in flight.
+    /// </summary>
+    private const long MaxInFlightSegmentBytes = 256L * 1024 * 1024;
+
+    /// <summary>
+    /// Whether a save has to write out a finished segment before it starts building the next one.
+    /// </summary>
+    /// <param name="inFlight">Segments started and not yet written.</param>
+    /// <param name="window">The most segments to have in flight.</param>
+    /// <param name="inFlightBytes">Content of the segments in flight.</param>
+    /// <param name="nextBytes">Content of the segment about to start.</param>
+    /// <returns><see langword="true"/> when the next segment must wait.</returns>
+    internal static bool MustDrainBeforeNextSegment(int inFlight, int window, long inFlightBytes, long nextBytes) =>
+        inFlight > 0 && (inFlight >= window || inFlightBytes + nextBytes > MaxInFlightSegmentBytes);
+
     private const int Sha256Size = 32;
     private const int TagSize = 16;
     private const int Version = 5;
@@ -713,32 +730,6 @@ public static class DiskImageSerializer
     }
 
     /// <summary>
-    /// Unwraps an <see cref="AggregateException"/> thrown out of a <see cref="Parallel.For(int,int,Action{int})"/>
-    /// segment-compression loop back down to the single original exception a caller of the old,
-    /// sequential per-segment loop would have seen, preserving its original stack trace.
-    /// Cancellation is raised through progress reports, so several workers typically observe it at
-    /// once; their <see cref="OperationCanceledException"/>s are collapsed into one (or dropped in
-    /// favor of a single genuine failure alongside them), so callers that treat cancellation
-    /// differently from failure still see a plain cancellation rather than an aggregate.
-    /// </summary>
-    internal static Exception Unwrap(AggregateException ex)
-    {
-        var inner = ex.Flatten().InnerExceptions;
-        var failures = inner.Where(e => e is not OperationCanceledException).ToList();
-        if (failures.Count == 0)
-        {
-            ExceptionDispatchInfo.Capture(inner[0]).Throw();
-        }
-
-        if (failures.Count == 1)
-        {
-            ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        }
-
-        return new AggregateException(failures);
-    }
-
-    /// <summary>
     /// Serializes <paramref name="chunkNodes"/> into a single version 6 segment payload: writes
     /// each node, hashes the resulting plaintext, Zstd-compresses it (unless
     /// <paramref name="level"/> is <c>0</c>), and — when
@@ -783,7 +774,7 @@ public static class DiskImageSerializer
         {
             var contentHash = SHA256.HashData(plainBuffer.AsSpan(0, plainLength));
 
-            // The payload is retained until the whole image is written, so it must be exactly sized.
+            // The payload is retained until it is written out, so it must be exactly sized.
             // Compression already produces an exact-size array; uncompressed output needs a trimmed
             // copy of the plaintext buffer (unless it happens to be exactly full already).
             var compressed = level != ZstdLevels.None;
@@ -1192,6 +1183,7 @@ public static class DiskImageSerializer
             throw;
         }
 
+        nodeMap.SavedSegmentFingerprint = Fingerprint(segments);
         DropInvalidStreams(nodeMap);
         return nodeMap;
     }
@@ -1571,6 +1563,7 @@ public static class DiskImageSerializer
         // no compression yet) so segment count/order stays identical to the old sequential
         // behavior regardless of how pass 2 below is parallelized.
         var chunks = new List<List<KeyValuePair<string, FileNode>>>();
+        var chunkBytes = new List<long>();
         var cursor = 0;
 
         while (cursor < nodes.Count)
@@ -1591,40 +1584,111 @@ public static class DiskImageSerializer
             while (cursor < nodes.Count && segmentBytes < segmentTargetBytes);
 
             chunks.Add(chunk);
+            chunkBytes.Add(segmentBytes);
         }
 
-        // Pass 2: compress/encrypt each segment independently and in parallel — each segment's
-        // BuildSegmentPayload call is otherwise single-threaded internally (a segment is sized to
-        // produce exactly one ParallelZstd chunk), so parallelism has to come from running
-        // multiple segments concurrently rather than from within one.
-        var segmentResults = new (int NodeCount, byte[] Payload, byte[] ContentHash, byte[]? Nonce, byte[]? Tag)[chunks.Count];
         ulong writtenBytes = 0;
         var progressLock = new Lock();
         var lastReportedFraction = -1.0;
 
-        try
-        {
-            Parallel.For(0, chunks.Count, SaveParallelism.Options, i =>
+        // Pass 2: compress/encrypt the segments in parallel while writing them out in order. Each
+        // segment's BuildSegmentPayload call is otherwise single-threaded internally (a segment is
+        // sized to produce exactly one ParallelZstd chunk), so parallelism has to come from running
+        // multiple segments concurrently rather than from within one.
+        var written = WriteSegmentedImage(
+            imagePath, capacityBytes, volumeLabel, level, encryption,
+            reuseSource: null, reused: [], chunkBytes,
+            i =>
             {
-                using var lowPriority = SaveParallelism.EnterWorker();
                 var chunk = chunks[i];
-                var (finalPayload, contentHash, nonce, tag) = BuildSegmentPayload(
+                var (payload, contentHash, nonce, tag) = BuildSegmentPayload(
                     chunk,
                     level,
                     encryption,
                     node => Interlocked.Add(ref writtenBytes, node.FileInfo.AllocationSize));
-
-                segmentResults[i] = (chunk.Count, finalPayload, contentHash, nonce, tag);
                 ReportMonotonic(progress, totalBytes == 0 ? 1.0 : (double)Interlocked.Read(ref writtenBytes) / totalBytes, progressLock, ref lastReportedFraction);
+                return (payload, new(chunk.Count, payload.Length, contentHash, nonce, tag));
             });
-        }
-        catch (AggregateException ex)
+        nodeMap.SavedSegmentFingerprint = Fingerprint(written);
+
+        // Only reached once the image has actually landed at imagePath. Record what was saved so
+        // a future incremental save can tell which nodes are unchanged since this point, without
+        // clobbering versions bumped by a WinFsp write that raced with this save (the CAS check
+        // below).
+        for (var i = 0; i < nodes.Count; i++)
         {
-            throw Unwrap(ex);
+            var node = nodes[i].Value;
+            if (node.SavedContentVersion == ulong.MaxValue || node.SavedContentVersion < capturedContentVersion[i])
+            {
+                node.SavedContentVersion = capturedContentVersion[i];
+            }
+
+            if (node.SavedMetadataVersion == ulong.MaxValue || node.SavedMetadataVersion < capturedMetadataVersion[i])
+            {
+                node.SavedMetadataVersion = capturedMetadataVersion[i];
+            }
+
+            node.SavedSegmentIndex = nodeSegmentIndex[i];
         }
 
-        var segments = segmentResults.ToList();
+        // Guaranteed final report: an empty disk (chunks.Count == 0) builds no segment above, so
+        // nothing else would report 1.0.
+        ReportSaved(progress, progressLock, ref lastReportedFraction);
+    }
 
+    /// <summary>
+    /// Reports completion once the new image is in place. A cancellation raised by this report is
+    /// ignored: the save has happened, and letting it surface would tell the caller otherwise.
+    /// </summary>
+    /// <param name="progress">The caller's progress reporter.</param>
+    /// <param name="progressLock">Guards <paramref name="lastReportedFraction"/>.</param>
+    /// <param name="lastReportedFraction">The highest fraction reported so far.</param>
+    private static void ReportSaved(IProgress<double>? progress, Lock progressLock, ref double lastReportedFraction)
+    {
+        try
+        {
+            ReportMonotonic(progress, 1.0, progressLock, ref lastReportedFraction);
+        }
+        catch (OperationCanceledException)
+        {
+            // Too late to cancel.
+        }
+    }
+
+    /// <summary>
+    /// Writes a segmented image to a temporary file and then replaces <paramref name="imagePath"/>
+    /// with it. The segment index has a fixed size per entry, so its space is reserved first and
+    /// filled in once every payload is out; that way payloads are written as they are produced, and
+    /// only a bounded window of them is in memory instead of the whole compressed image.
+    /// </summary>
+    /// <param name="imagePath">The image to replace.</param>
+    /// <param name="capacityBytes">Capacity for the header.</param>
+    /// <param name="volumeLabel">Volume label for the header.</param>
+    /// <param name="level">Compression level for the header.</param>
+    /// <param name="encryption">Key and password, or <see langword="null"/> for a plain image.</param>
+    /// <param name="reuseSource">
+    /// The old image that <paramref name="reused"/> payloads are copied from; closed before the
+    /// replacement, since Windows refuses to replace a file with an open handle.
+    /// </param>
+    /// <param name="reused">Segments copied unchanged, written first, with their offset in the source.</param>
+    /// <param name="newSegmentBytes">The content size of each segment to build.</param>
+    /// <param name="buildSegment">
+    /// Builds the segment of the given index; called concurrently on pool threads, at most
+    /// <see cref="SaveParallelism.Max"/> at a time and within <see cref="MaxInFlightSegmentBytes"/>.
+    /// </param>
+    /// <returns>The index entries of the image written, in file order.</returns>
+    private static SegmentIndexEntry[] WriteSegmentedImage(
+        string imagePath,
+        ulong capacityBytes,
+        string volumeLabel,
+        int level,
+        ImageEncryptionInfo? encryption,
+        Stream? reuseSource,
+        IReadOnlyList<(SegmentIndexEntry Entry, long PayloadOffset)> reused,
+        IReadOnlyList<long> newSegmentBytes,
+        Func<int, (byte[] Payload, SegmentIndexEntry Entry)> buildSegment)
+    {
+        var entries = new SegmentIndexEntry[reused.Count + newSegmentBytes.Count];
         var tempPath = imagePath + ".tmp";
         try
         {
@@ -1655,28 +1719,92 @@ public static class DiskImageSerializer
                     writer.Write(wrappedCek);
                 }
 
-                writer.Write(segments.Count);
-                foreach (var seg in segments)
+                writer.Write(entries.Length);
+                writer.Flush();
+                var indexOffset = stream.Position;
+                writer.Write(new byte[entries.Length * SegmentIndexEntrySize(encryption is not null)]);
+                writer.Flush();
+
+                var count = 0;
+                foreach (var (entry, payloadOffset) in reused)
                 {
-                    writer.Write(seg.NodeCount);
-                    writer.Write((long)seg.Payload.Length);
-                    writer.Write(seg.ContentHash);
-                    if (encryption is not null)
+                    reuseSource!.Position = payloadOffset;
+                    CopyExactly(reuseSource, stream, entry.PayloadLength);
+                    entries[count++] = entry;
+                }
+
+                var window = SaveParallelism.Max;
+                var pending = new Queue<(Task<(byte[] Payload, SegmentIndexEntry Entry)> Build, long Bytes)>();
+                var pendingBytes = 0L;
+
+                void WriteNext()
+                {
+                    var (build, bytes) = pending.Dequeue();
+                    var (payload, entry) = build.GetAwaiter().GetResult();
+                    stream.Write(payload);
+                    entries[count++] = entry;
+                    pendingBytes -= bytes;
+                }
+
+                try
+                {
+                    for (var i = 0; i < newSegmentBytes.Count; i++)
                     {
-                        writer.Write(seg.Nonce!);
-                        writer.Write(seg.Tag!);
+                        while (MustDrainBeforeNextSegment(pending.Count, window, pendingBytes, newSegmentBytes[i]))
+                        {
+                            WriteNext();
+                        }
+
+                        var index = i;
+                        var build = Task.Run(() =>
+                        {
+                            using var lowPriority = SaveParallelism.EnterWorker();
+                            return buildSegment(index);
+                        });
+                        pending.Enqueue((build, newSegmentBytes[i]));
+                        pendingBytes += newSegmentBytes[i];
+                    }
+
+                    while (pending.Count > 0)
+                    {
+                        WriteNext();
+                    }
+                }
+                finally
+                {
+                    // Only non-empty after a failure: let the builds in flight finish before it
+                    // surfaces, so none still reads the disk or reports progress afterwards.
+                    foreach (var (build, _) in pending)
+                    {
+                        try
+                        {
+                            build.GetAwaiter().GetResult();
+                        }
+                        catch
+                        {
+                            // The first failure is the one being reported.
+                        }
                     }
                 }
 
-                foreach (var seg in segments)
+                stream.Position = indexOffset;
+                foreach (var entry in entries)
                 {
-                    writer.Write(seg.Payload);
+                    writer.Write(entry.NodeCount);
+                    writer.Write(entry.PayloadLength);
+                    writer.Write(entry.ContentHash);
+                    if (encryption is not null)
+                    {
+                        writer.Write(entry.Nonce!);
+                        writer.Write(entry.Tag!);
+                    }
                 }
 
                 writer.Flush();
                 stream.Flush(flushToDisk: true);
             }
 
+            reuseSource?.Dispose();
             File.Move(tempPath, imagePath, overwrite: true);
         }
         catch
@@ -1693,29 +1821,38 @@ public static class DiskImageSerializer
             throw;
         }
 
-        // Only reached once the image has actually landed at imagePath. Record what was saved so
-        // a future incremental save can tell which nodes are unchanged since this point, without
-        // clobbering versions bumped by a WinFsp write that raced with this save (the CAS check
-        // below).
-        for (var i = 0; i < nodes.Count; i++)
+        return entries;
+    }
+
+    /// <summary>
+    /// The size of one entry of the segment index.
+    /// </summary>
+    /// <param name="isEncrypted">Whether entries carry a nonce and tag.</param>
+    /// <returns>The size in bytes.</returns>
+    private static int SegmentIndexEntrySize(bool isEncrypted) =>
+        sizeof(int) + sizeof(long) + Sha256Size + (isEncrypted ? NonceSize + TagSize : 0);
+
+    /// <summary>
+    /// Identifies the payloads of a segmented image by its index. Two images agree only if their
+    /// segments hold the same bytes under the same key, which is what reusing a segment relies on.
+    /// </summary>
+    /// <param name="entries">The index entries in file order.</param>
+    /// <returns>A SHA-256 over the entries.</returns>
+    private static byte[] Fingerprint(IReadOnlyList<SegmentIndexEntry> entries)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> sizes = stackalloc byte[sizeof(int) + sizeof(long)];
+        foreach (var entry in entries)
         {
-            var node = nodes[i].Value;
-            if (node.SavedContentVersion == ulong.MaxValue || node.SavedContentVersion < capturedContentVersion[i])
-            {
-                node.SavedContentVersion = capturedContentVersion[i];
-            }
-
-            if (node.SavedMetadataVersion == ulong.MaxValue || node.SavedMetadataVersion < capturedMetadataVersion[i])
-            {
-                node.SavedMetadataVersion = capturedMetadataVersion[i];
-            }
-
-            node.SavedSegmentIndex = nodeSegmentIndex[i];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(sizes, entry.NodeCount);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(sizes[sizeof(int)..], entry.PayloadLength);
+            hash.AppendData(sizes);
+            hash.AppendData(entry.ContentHash);
+            hash.AppendData(entry.Nonce ?? []);
+            hash.AppendData(entry.Tag ?? []);
         }
 
-        // Guaranteed final report: an empty disk (chunks.Count == 0) never enters the Parallel.For
-        // body above, so nothing else would report 1.0.
-        ReportMonotonic(progress, 1.0, progressLock, ref lastReportedFraction);
+        return hash.GetHashAndReset();
     }
 
     /// <summary>
@@ -1784,6 +1921,21 @@ public static class DiskImageSerializer
 
         if (!TryOpenOldSegmentIndex(imagePath, level, isEncrypted, out var oldStream, out var oldReader, out var oldSegments))
         {
+            SaveSegmented(nodeMap, capacityBytes, volumeLabel, imagePath, level, encryption, progress,
+                segmentTargetBytes);
+            return;
+        }
+
+        // The node bookkeeping describes one particular file. Another one at the same path (a
+        // restored backup, a sync tool's copy) may match in every setting and still hold other
+        // content or another key in its segments.
+        if (nodeMap.SavedSegmentFingerprint is not { } fingerprint || !fingerprint.AsSpan().SequenceEqual(Fingerprint(oldSegments)))
+        {
+            Logger.LogWarning(
+                "Existing image '{ImagePath}' is not the one last saved or loaded; rewriting it in full.",
+                imagePath);
+            oldReader.Dispose();
+            oldStream.Dispose();
             SaveSegmented(nodeMap, capacityBytes, volumeLabel, imagePath, level, encryption, progress,
                 segmentTargetBytes);
             return;
@@ -1891,14 +2043,16 @@ public static class DiskImageSerializer
             using var oldStreamGuard = oldStream;
             using var oldReaderGuard = oldReader;
 
-            var reusedSegments = new List<(int OldIndex, SegmentIndexEntry Entry, long PayloadOffset)>();
+            var reusedSegments = new List<(SegmentIndexEntry Entry, long PayloadOffset)>();
+            var reusedOldIndexes = new List<int>();
             var oldPayloadOffset = oldStream.Position;
             for (var i = 0; i < oldSegments.Length; i++)
             {
                 var entry = oldSegments[i];
                 if (reusable[i])
                 {
-                    reusedSegments.Add((i, entry, oldPayloadOffset));
+                    reusedSegments.Add((entry, oldPayloadOffset));
+                    reusedOldIndexes.Add(i);
 
                     foreach (var pos in byOldSegment[i])
                     {
@@ -1918,6 +2072,7 @@ public static class DiskImageSerializer
             // Pass 1: decide rewrite-pool segment boundaries only (pure in-memory bookkeeping),
             // same rationale as SaveSegmented above.
             var poolChunks = new List<List<int>>();
+            var poolChunkBytes = new List<long>();
             var cursor = 0;
 
             while (cursor < poolPositions.Count)
@@ -1937,124 +2092,27 @@ public static class DiskImageSerializer
                 while (cursor < poolPositions.Count && segmentBytes < segmentTargetBytes);
 
                 poolChunks.Add(chunkPositions);
+                poolChunkBytes.Add(segmentBytes);
             }
 
-            // Pass 2: compress/encrypt each rewrite-pool segment independently and in parallel —
-            // see SaveSegmented for why parallelism must be at segment granularity.
-            var newSegmentResults = new (List<int> Positions, byte[] Payload, byte[] ContentHash, byte[]? Nonce, byte[]? Tag)[poolChunks.Count];
-
-            try
-            {
-                Parallel.For(0, poolChunks.Count, SaveParallelism.Options, i =>
+            // Pass 2: copy the reused segments, then compress/encrypt the rewrite-pool segments
+            // in parallel while writing them out — see SaveSegmented for why parallelism must be at
+            // segment granularity.
+            var writtenEntries = WriteSegmentedImage(
+                imagePath, capacityBytes, volumeLabel, level, encryption,
+                oldStream, reusedSegments, poolChunkBytes,
+                i =>
                 {
-                    using var lowPriority = SaveParallelism.EnterWorker();
                     var chunkPositions = poolChunks[i];
-                    var (finalPayload, contentHash, nonce, tag) = BuildSegmentPayload(
+                    var (payload, contentHash, nonce, tag) = BuildSegmentPayload(
                         chunkPositions.Select(pos => nodes[pos]),
                         level,
                         encryption,
                         node => Interlocked.Add(ref writtenBytes, node.FileInfo.AllocationSize));
-
-                    newSegmentResults[i] = (chunkPositions, finalPayload, contentHash, nonce, tag);
                     ReportMonotonic(progress, totalBytes == 0 ? 1.0 : (double)Interlocked.Read(ref writtenBytes) / totalBytes, progressLock, ref lastReportedFraction);
+                    return (payload, new(chunkPositions.Count, payload.Length, contentHash, nonce, tag));
                 });
-            }
-            catch (AggregateException ex)
-            {
-                throw Unwrap(ex);
-            }
-
-            var newSegments = newSegmentResults.ToList();
-
-            var tempPath = imagePath + ".tmp";
-            try
-            {
-                using (var stream = new FileStream(tempPath, new FileStreamOptions
-                {
-                    Mode = FileMode.Create,
-                    Access = FileAccess.Write,
-                    BufferSize = FileStreamBufferSize,
-                }))
-                using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
-                {
-                    writer.Write(Magic);
-                    writer.Write(ReparseVersion);
-                    writer.Write((byte)level);
-                    writer.Write((byte)(encryption is not null ? 1 : 0));
-                    writer.Write(LayoutSegmented);
-                    writer.Write(capacityBytes);
-                    writer.Write(volumeLabel);
-
-                    if (encryption is { } enc)
-                    {
-                        var salt = RandomNumberGenerator.GetBytes(SaltSize);
-                        var wrappedCek = WrapCek(enc.Cek, enc.Password, salt, Pbkdf2Iterations, out var wrapNonce, out var wrapTag);
-                        writer.Write(salt);
-                        writer.Write(Pbkdf2Iterations);
-                        writer.Write(wrapNonce);
-                        writer.Write(wrapTag);
-                        writer.Write(wrappedCek);
-                    }
-
-                    writer.Write(reusedSegments.Count + newSegments.Count);
-
-                    foreach (var (_, entry, _) in reusedSegments)
-                    {
-                        writer.Write(entry.NodeCount);
-                        writer.Write(entry.PayloadLength);
-                        writer.Write(entry.ContentHash);
-                        if (encryption is not null)
-                        {
-                            writer.Write(entry.Nonce!);
-                            writer.Write(entry.Tag!);
-                        }
-                    }
-
-                    foreach (var seg in newSegments)
-                    {
-                        writer.Write(seg.Positions.Count);
-                        writer.Write((long)seg.Payload.Length);
-                        writer.Write(seg.ContentHash);
-                        if (encryption is not null)
-                        {
-                            writer.Write(seg.Nonce!);
-                            writer.Write(seg.Tag!);
-                        }
-                    }
-
-                    writer.Flush();
-                    foreach (var (_, entry, payloadOffset) in reusedSegments)
-                    {
-                        oldStream.Position = payloadOffset;
-                        CopyExactly(oldStream, stream, entry.PayloadLength);
-                    }
-
-                    foreach (var seg in newSegments)
-                    {
-                        writer.Write(seg.Payload);
-                    }
-
-                    writer.Flush();
-                    stream.Flush(flushToDisk: true);
-                }
-
-                oldReader.Dispose();
-                oldStream.Dispose();
-                File.Move(tempPath, imagePath, overwrite: true);
-            }
-            catch
-            {
-                try
-                {
-                    File.Delete(tempPath);
-                }
-                catch
-                {
-                    // Best-effort cleanup of the partial temp file.
-                }
-
-                throw;
-            }
+            nodeMap.SavedSegmentFingerprint = Fingerprint(writtenEntries);
 
             // Reused-segment members are left untouched: their SavedContentVersion/
             // SavedMetadataVersion already match what was just persisted (that equality was the
@@ -2063,7 +2121,7 @@ public static class DiskImageSerializer
             // on disk for that node are still the pre-race ones. Only the segment index they now
             // live at needs updating.
             var finalSegmentIndex = 0;
-            foreach (var (oldIndex, _, _) in reusedSegments)
+            foreach (var oldIndex in reusedOldIndexes)
             {
                 foreach (var pos in byOldSegment[oldIndex])
                 {
@@ -2073,9 +2131,9 @@ public static class DiskImageSerializer
                 finalSegmentIndex++;
             }
 
-            foreach (var seg in newSegments)
+            foreach (var chunkPositions in poolChunks)
             {
-                foreach (var pos in seg.Positions)
+                foreach (var pos in chunkPositions)
                 {
                     var node = nodes[pos].Value;
                     if (node.SavedContentVersion == ulong.MaxValue || node.SavedContentVersion < capturedContentVersion[pos])
@@ -2096,7 +2154,7 @@ public static class DiskImageSerializer
 
             // Guaranteed final report: if every segment was reused (poolChunks empty) or the image
             // is empty (totalBytes == 0), nothing above may have reported 1.0 yet.
-            ReportMonotonic(progress, 1.0, progressLock, ref lastReportedFraction);
+            ReportSaved(progress, progressLock, ref lastReportedFraction);
         }
     }
 
@@ -2250,7 +2308,7 @@ public static class DiskImageSerializer
     {
         var stream = reader.BaseStream;
         var segmentCount = reader.ReadInt32();
-        var entrySize = sizeof(int) + sizeof(long) + Sha256Size + (isEncrypted ? NonceSize + TagSize : 0);
+        var entrySize = SegmentIndexEntrySize(isEncrypted);
         if (segmentCount < 0 || segmentCount > (stream.Length - stream.Position) / entrySize)
         {
             return null;

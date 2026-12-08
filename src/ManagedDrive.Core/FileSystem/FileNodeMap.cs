@@ -52,6 +52,12 @@ public sealed class FileNodeMap : IDisposable
     public bool CaseSensitive => _caseSensitive;
 
     /// <summary>
+    /// Identifies the segmented image the nodes' saved-segment bookkeeping refers to, or
+    /// <see langword="null"/> when there is none. Owned by <c>DiskImageSerializer</c>.
+    /// </summary>
+    internal byte[]? SavedSegmentFingerprint { get; set; }
+
+    /// <summary>
     /// Gets the string comparison matching this map's name comparison.
     /// </summary>
     public StringComparison Comparison => _caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
