@@ -99,11 +99,11 @@ public sealed record RedirectResult(IReadOnlyList<string> Applied, IReadOnlyList
 /// variable pointing at a drive that is gone: the leftovers are restored on the next start.
 /// </summary>
 /// <param name="environment">The user's environment.</param>
-/// <param name="readBackups">Reads the stored backups.</param>
+/// <param name="readBackups">Reads the stored backups; <c>null</c> when they cannot be read.</param>
 /// <param name="writeBackups">Replaces the stored backups; returns <c>false</c> when they could not be saved.</param>
 public sealed class UserEnvironmentRedirector(
     IUserEnvironment environment,
-    Func<IReadOnlyList<EnvRedirectBackup>> readBackups,
+    Func<IReadOnlyList<EnvRedirectBackup>?> readBackups,
     Func<List<EnvRedirectBackup>, bool> writeBackups)
 {
     /// <summary>
@@ -155,7 +155,15 @@ public sealed class UserEnvironmentRedirector(
 
         lock (_gate)
         {
-            var backups = readBackups().ToList();
+            var stored = readBackups();
+            if (stored is null)
+            {
+                // Without the backups, writing would discard the ones already stored.
+                failed.AddRange((options.EnvRedirects ?? []).Select(redirect => redirect.Variable));
+                return new(applied, rejected, failed);
+            }
+
+            var backups = stored.ToList();
             var changed = false;
             foreach (var redirect in options.EnvRedirects ?? [])
             {
@@ -255,7 +263,7 @@ public sealed class UserEnvironmentRedirector(
     {
         lock (_gate)
         {
-            return [.. readBackups().Select(backup => backup.Variable)];
+            return [.. (readBackups() ?? []).Select(backup => backup.Variable)];
         }
     }
 
@@ -310,7 +318,7 @@ public sealed class UserEnvironmentRedirector(
     {
         lock (_gate)
         {
-            var backups = readBackups().ToList();
+            var backups = (readBackups() ?? []).ToList();
             var selected = backups.Where(selector).ToList();
             if (selected.Count == 0)
             {
