@@ -4,6 +4,8 @@ using GitHubReleaseUpdater.Assets;
 using GitHubReleaseUpdater.AutoUpdate;
 using GitHubReleaseUpdater.Installation;
 using GitHubReleaseUpdater.Versioning;
+using ManagedDrive.App.Models;
+using Microsoft.Win32;
 
 namespace ManagedDrive.App.Services;
 
@@ -137,13 +139,17 @@ public sealed class UpdateCheckService : IUpdatePresenter, IDisposable
         });
 
         bool IsTempOnRamDisk() => TempDirCompatChecker.IsTempOnAnyDisk(getDisks());
+        var backupStore = new EnvRedirectBackupStore(EnvRedirectBackupStore.PathIn(settings.DirectoryPath));
 
         return new(
             updater,
             DownloadDirectory,
             () => settings.Load().AutoCheckForUpdates,
             IsTempOnRamDisk,
-            PrepareForInstall,
+            () => PrepareForInstall(
+                // Without the backups the user's own TEMP could not be told apart from none.
+                backupStore.Read() ?? throw new InvalidOperationException(Loc.Get("Update.TempResetFailed")),
+                path => TempDirCompatChecker.IsPathOnAnyMountPoint(path, getDisks().Select(disk => disk.MountPoint))),
             ex => AppLog.CreateLogger<UpdateCheckService>().LogWarning(ex, "Update flow reported an error."));
     }
 
@@ -228,16 +234,61 @@ public sealed class UpdateCheckService : IUpdatePresenter, IDisposable
     }
 
     /// <summary>
-    /// Resets a TEMP directory that points at a RAM disk, as the installer would otherwise abort without telling
+    /// The TEMP and TMP values to install under. A value that is not on a RAM disk stays. One that
+    /// is gets the value recorded before the app redirected it, if it still holds the redirection
+    /// and that value is not on a RAM disk itself, and the Windows default otherwise. Writing the
+    /// recorded value matters because the restore at exit then finds the variable changed and
+    /// forgets the backup.
+    /// </summary>
+    /// <param name="current">The values now, or <c>null</c> when they could not be read.</param>
+    /// <param name="backups">What the redirected variables held before.</param>
+    /// <param name="isOnRamDisk">Whether a path lies on a mounted RAM disk.</param>
+    /// <returns>The values to write; <c>null</c> for a variable that was not set before.</returns>
+    internal static UserTempSnapshot BuildInstallTemp(
+        UserTempSnapshot? current,
+        IReadOnlyList<EnvRedirectBackup> backups,
+        Func<string, bool> isOnRamDisk)
+    {
+        UserTempValue? ValueFor(string variable, UserTempValue? value)
+        {
+            if (current is not null && (value is null || !isOnRamDisk(Environment.ExpandEnvironmentVariables(value.Text))))
+            {
+                return value;
+            }
+
+            var fallback = new UserTempValue(TempDirResetService.DefaultUserTemp, RegistryValueKind.ExpandString);
+            var backup = backups.FirstOrDefault(b => string.Equals(b.Variable, variable, StringComparison.OrdinalIgnoreCase));
+            if (backup is null || !string.Equals(value?.Text, backup.AppliedValue, StringComparison.OrdinalIgnoreCase))
+            {
+                return fallback;
+            }
+
+            if (backup.OriginalText is null)
+            {
+                return null;
+            }
+
+            return isOnRamDisk(Environment.ExpandEnvironmentVariables(backup.OriginalText))
+                ? fallback
+                : new(backup.OriginalText, backup.OriginalKind);
+        }
+
+        return new(ValueFor("TEMP", current?.Temp), ValueFor("TMP", current?.Tmp));
+    }
+
+    /// <summary>
+    /// Moves a TEMP directory that points at a RAM disk off it, as the installer would otherwise abort without telling
     /// the user (it only logs when running silently). The reset has to happen before the installer's UAC prompt,
     /// so the returned action puts the previous TEMP back for when the installer then does not start.
     /// </summary>
+    /// <param name="backups">What the redirected variables held before.</param>
+    /// <param name="isOnRamDisk">Whether a path lies on a mounted RAM disk.</param>
     /// <returns>An action restoring the previous TEMP.</returns>
     /// <exception cref="InvalidOperationException">TEMP could not be reset; whatever the attempt changed is put back first.</exception>
-    private static Action PrepareForInstall()
+    private static Action PrepareForInstall(IReadOnlyList<EnvRedirectBackup> backups, Func<string, bool> isOnRamDisk)
     {
         var previous = TempDirResetService.Capture();
-        if (!TempDirResetService.Reset())
+        if (!TempDirResetService.Restore(BuildInstallTemp(previous, backups, isOnRamDisk)))
         {
             if (previous is not null)
             {

@@ -9,7 +9,7 @@ namespace ManagedDrive.App.Services;
 public static class TempDirResetService
 {
     // Stored unexpanded so the registry value remains portable across user profiles.
-    private const string DefaultUserTemp = @"%USERPROFILE%\AppData\Local\Temp";
+    internal const string DefaultUserTemp = @"%USERPROFILE%\AppData\Local\Temp";
 
     private const uint SendMessageTimeoutAbortIfHung = 0x0002;
     private const string UserEnvKeyPath = "Environment";
