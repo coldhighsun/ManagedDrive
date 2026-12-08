@@ -328,16 +328,19 @@ public sealed partial class MainViewModel
                 return;
             }
 
+            // Before anything is changed: if the image cannot be written, the new mount would load the
+            // previous one and silently roll the disk back, so the edit is abandoned instead.
+            if (await SaveBeforeUnmountAsync(vm, showOverlay: true) is { } saveError)
+            {
+                ShowError(Loc.Format("Msg.RemountSaveFailed", vm.MountPoint, saveError.Message));
+                return;
+            }
+
             // From here on the disk is out of reach of every other command and CLI request (see
             // ResolveTarget/FindDisk/IsStillMounted): its RamDisk is about to be disposed, and a
             // second edit racing this one would otherwise mount the same image twice.
-            vm.IsRemounting = true;
-            CommandManager.InvalidateRequerySuggested();
-
-            if (vm.IsCurrentTempDir)
-            {
-                await Task.Run(() => RestoreUserTemp());
-            }
+            SetRemounting(vm, true);
+            await RestoreTempBeforeUnmountAsync(vm);
 
             var currentPassword = vm.Disk.CurrentPassword;
             var oldMountPoint = old.MountPoint;
@@ -346,7 +349,20 @@ public sealed partial class MainViewModel
             {
                 // Inside the try: MountManager.Unmount drops the disk from its list before
                 // disposing it, so a throw here leaves it just as unmounted as a Mount failure.
-                await Task.Run(() => _mountManager.Unmount(oldMountPoint));
+                // Writes made since the save above are only covered by the one inside Unmount; if that
+                // fails the new mount loads an older image, which the user must be told.
+                Exception? finalSaveError = null;
+                void OnFinalSaveFailed(object? sender, Exception ex) => finalSaveError = ex;
+                var oldDisk = vm.Disk;
+                oldDisk.SaveFailed += OnFinalSaveFailed;
+                try
+                {
+                    await Task.Run(() => _mountManager.Unmount(oldMountPoint));
+                }
+                finally
+                {
+                    oldDisk.SaveFailed -= OnFinalSaveFailed;
+                }
 
                 // Merged again now that the disk is gone: the confirmations above took as long as the
                 // user wanted, and unmounting waited for any apply still in flight, so these are the
@@ -390,6 +406,10 @@ public sealed partial class MainViewModel
                 if (passwordError != null)
                 {
                     ShowError(passwordError);
+                }
+                if (finalSaveError is not null)
+                {
+                    ShowError(Loc.Format("Status.SaveFailed", oldMountPoint, finalSaveError.Message));
                 }
                 _logger.LogInformation("Edit disk remount succeeded: {OldMountPoint} -> {NewMountPoint}.", oldMountPoint, disk.MountPoint);
             }
@@ -1133,16 +1153,33 @@ public sealed partial class MainViewModel
 
         _logger.LogInformation("Unmount confirmed for {MountPoint} (deleteImage: {DeleteImage}).", vm.MountPoint, deleteImage);
 
-        if (vm.IsCurrentTempDir)
+        // Not when the image is to be deleted anyway.
+        var discardChanges = false;
+        if (!deleteImage && await SaveBeforeUnmountAsync(vm, showOverlay: true) is { } error)
         {
-            await Task.Run(() => RestoreUserTemp());
+            // The user may still give up the unsaved changes, e.g. when the image drive is gone.
+            var discard = new ConfirmDialog(
+                Loc.Get("Msg.UnmountSaveFailedTitle"),
+                Loc.Format("Msg.UnmountSaveFailedBody", vm.MountPoint, error.Message))
+            {
+                Owner = Application.Current.MainWindow
+            };
+
+            if (discard.ShowDialog() != true || !IsStillMounted(vm))
+            {
+                return;
+            }
+
+            discardChanges = true;
         }
+
+        await RestoreTempBeforeUnmountAsync(vm);
 
         var mountPoint = vm.Disk.Options.MountPoint;
         Exception? saveError;
         try
         {
-            saveError = await UnmountDiskAsync(vm);
+            saveError = await UnmountDiskAsync(vm, discardChanges);
         }
         catch
         {

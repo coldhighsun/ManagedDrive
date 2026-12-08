@@ -444,6 +444,9 @@
     <sys:String x:Key="Msg.ExitConfirmBody">所有已挂载的 RAM 磁盘将被卸载，其中未挂载镜像的数据将丢失。&#x0a;&#x0a;确认退出？</sys:String>
     <sys:String x:Key="Msg.MountFailed">挂载磁盘失败：&#x0a;{0}</sys:String>
     <sys:String x:Key="Msg.SetPasswordFailed">设置密码失败：&#x0a;{0}</sys:String>
+    <sys:String x:Key="Msg.UnmountSaveFailedTitle">保存失败</sys:String>
+    <sys:String x:Key="Msg.UnmountSaveFailedBody">保存 {0} 的镜像失败：&#x0a;{1}&#x0a;&#x0a;仍要卸载并丢弃未保存的更改吗？</sys:String>
+    <sys:String x:Key="Msg.RemountSaveFailed">保存 {0} 的镜像失败，磁盘保持挂载，设置未更改：&#x0a;{1}</sys:String>
     <sys:String x:Key="Msg.SaveImageFailed">保存镜像失败：&#x0a;{0}</sys:String>
     <sys:String x:Key="Msg.ExportCancelledByUnmount">导出已取消：{0} 在导出过程中被卸载。</sys:String>
     <sys:String x:Key="Msg.SaveSettingsFailed">设置保存失败，应用重启后您的修改将丢失。</sys:String>

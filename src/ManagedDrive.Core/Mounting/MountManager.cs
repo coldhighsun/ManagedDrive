@@ -370,11 +370,12 @@ public sealed class MountManager : IDisposable
     /// Unmounts and disposes the disk registered at <paramref name="mountPoint"/>.
     /// </summary>
     /// <param name="mountPoint">The mount point string used when the disk was created.</param>
+    /// <param name="discardChanges">Whether to skip the final save and give up unsaved changes.</param>
     /// <returns>
     /// <c>true</c> if a disk was found and unmounted; <c>false</c> if no disk was registered
     /// at that mount point.
     /// </returns>
-    public bool Unmount(string mountPoint)
+    public bool Unmount(string mountPoint, bool discardChanges = false)
     {
         RamDisk? disk;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -395,6 +396,11 @@ public sealed class MountManager : IDisposable
         try
         {
             disk.ContentAccessed -= OnDiskContentAccessed;
+            if (discardChanges)
+            {
+                disk.DiscardUnsavedChanges();
+            }
+
             disk.Dispose();
         }
         catch

@@ -231,6 +231,19 @@ public class CliCommandProcessorMountTests
     }
 
     [Fact]
+    public async Task Unmount_SaveBeforeUnmountFailed_ReportsDiskStillMounted()
+    {
+        var controller = new FakeCliDiskController { UnmountSuccess = false, UnmountSaveError = "disk full" };
+
+        var outcome = await CliCommandProcessor.ExecuteAsync(["unmount", "R:"], controller);
+
+        Assert.False(outcome.Success);
+        Assert.Equal(1, outcome.ExitCode);
+        Assert.Contains("still mounted", outcome.Message);
+        Assert.Contains("disk full", outcome.Message);
+    }
+
+    [Fact]
     public async Task List_ReturnsDisksFromController()
     {
         var controller = new FakeCliDiskController

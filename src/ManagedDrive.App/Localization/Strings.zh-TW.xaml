@@ -444,6 +444,9 @@
     <sys:String x:Key="Msg.ExitConfirmBody">所有已掛載的 RAM 磁碟都將被卸載，其中未設定映像檔的資料將會遺失。&#x0a;&#x0a;確定要結束嗎？</sys:String>
     <sys:String x:Key="Msg.MountFailed">掛載磁碟失敗：&#x0a;{0}</sys:String>
     <sys:String x:Key="Msg.SetPasswordFailed">設定密碼失敗：&#x0a;{0}</sys:String>
+    <sys:String x:Key="Msg.UnmountSaveFailedTitle">儲存失敗</sys:String>
+    <sys:String x:Key="Msg.UnmountSaveFailedBody">儲存 {0} 的映像檔失敗：&#x0a;{1}&#x0a;&#x0a;仍要卸載並捨棄未儲存的變更嗎？</sys:String>
+    <sys:String x:Key="Msg.RemountSaveFailed">儲存 {0} 的映像檔失敗，磁碟保持掛載，設定未變更：&#x0a;{1}</sys:String>
     <sys:String x:Key="Msg.SaveImageFailed">儲存映像檔失敗：&#x0a;{0}</sys:String>
     <sys:String x:Key="Msg.ExportCancelledByUnmount">匯出已取消：{0} 在匯出過程中被卸載。</sys:String>
     <sys:String x:Key="Msg.SaveSettingsFailed">設定儲存失敗，應用程式重新啟動後您的修改將會遺失。</sys:String>
