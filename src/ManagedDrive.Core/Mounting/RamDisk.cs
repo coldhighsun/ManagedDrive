@@ -448,12 +448,19 @@ public sealed class RamDisk : IDisposable
                     $"{ex.Message} The image was probably saved from a case-sensitive disk: turn on case-sensitive names for this disk and mount it again.", ex);
             }
 
-            var configuredCapacity = savedCapacity > 0 ? savedCapacity : options.CapacityBytes;
+            var configuredCapacity = RamDiskSaveDecisions.ResolveLoadCapacity(options.CapacityBytes, savedCapacity);
             var label = string.IsNullOrEmpty(savedLabel) ? options.VolumeLabel : savedLabel;
 
             var capacity = ResolveAndApplyCapacity(nodeMap, configuredCapacity, ref options, out originalCapacity);
 
+            // The options must name the ceiling the file system enforces, whichever value it came from.
+            options = options with { CapacityBytes = capacity };
+
             fs = new(capacity, label, nodeMap, options.ReadOnly);
+            if (RamDiskSaveDecisions.LoadedCapacityNeedsSave(capacity, savedCapacity, options.SaveImageOnExit, options.ReadOnly))
+            {
+                fs.MarkMetadataDirty();
+            }
         }
         else
         {
