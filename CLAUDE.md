@@ -47,7 +47,7 @@ Nine projects, all inheriting `net10.0-windows` from `Directory.Build.props`:
 - **`ManagedDrive.Cli.Core`** — Shared CLI parsing/protocol (System.CommandLine + Spectre.Console).
 - **`ManagedDrive.Cli`** — `mdrive.exe`, thin client forwarding commands to the running app via named pipe.
 - **`ManagedDrive.HelperProtocol`** — Dependency-free named-pipe protocol between app and SYSTEM helper service.
-- **`ManagedDrive.Service`** — Optional LocalSystem Windows service for cross-session drive-letter visibility.
+- **`ManagedDrive.Service`** — Optional LocalSystem Windows service for cross-session drive-letter visibility. The registry record of a published symlink is dropped only once the link is known to be gone (`GlobalMountPolicy.MayForgetRecord`).
 - **`ManagedDrive.WingetExtension`** — `wingetx.exe`, standalone `winget` wrapper (no dependency on other projects).
 - **`ManagedDrive.Tests`** — xUnit v3 unit tests (pure-managed, no WinFsp driver needed).
 - **`ManagedDrive.Benchmarks`** — BenchmarkDotNet comparisons; part of `.slnx` but not shipped.
@@ -71,7 +71,7 @@ Binary format: magic `MDRD`. Capacity and volume label are always plaintext head
 
 Encryption: AES-256-GCM envelope encryption (random CEK wrapped by user password via PBKDF2). The wrapped-CEK material is plaintext header; node region (v1-5) or each segment independently (v6) is encrypted under the CEK. Reusing a v6 segment verbatim never touches its ciphertext or nonce/tag — only rewritten segments get a fresh nonce.
 
-Snapshots use a separate format (magic `MDRS`) with content-addressed blob store — don't conflate with `DiskImageSerializer`.
+Snapshots use a separate format (magic `MDRS`) with content-addressed blob store — don't conflate with `DiskImageSerializer`. An existing encrypted blob is reused only if its closing chunk opens under the current key (`ChunkedGcm.EndsUnderKey`), since the blob store of another disk may sit at the same path. A link whose target alone changed counts as modified (`DiffAgainstCurrent`). A failed snapshot is retried by the next auto-save even when the image is clean (`RamDiskSaveDecisions.HasAutoSaveWork`; retries do not raise `SaveFailed` again), and the first snapshot write per image removes `.tmp` files a crash left behind (`SnapshotManager.DeleteLeftoverTempFiles`).
 
 Alternate data streams (`file:Zone.Identifier`, `RamDisk.ConfigureHost` sets `NamedStreams`) are ordinary `FileNode`s keyed `\path:stream` (`AlternateStreamName` normalizes the `::$DATA`/`:s:$DATA` forms WinFsp may pass; a colon never occurs in a real file name, so any key containing one is a stream). That is why images and snapshots needed no format change. Overwriting a file removes its streams (`FileNodeMap.RemoveStreams`). `FileNodeMap` keeps streams out of directory listings and moves/removes them together with their file; `MemoryFileSystem.GetStreamEntry` reports them. Everything that loads a node map (image, snapshot) must drop streams without a file via `FileNodeMap.RemoveInvalidStreams()`; archive import skips entries whose name has a colon and archive export skips streams. Hard links are not possible: WinFsp has no link callback.
 
@@ -83,11 +83,12 @@ Integrity/hardening notes: a v6 segment's plaintext is verified against its inde
 
 ### Threading model
 
+- Directory listing is paged: WinFsp starts a new `DirContext` for every buffer it fills, so the context fetches children in batches (`FileNodeMap.GetChildren(dirPath, marker, maxCount)`). Never copy all remaining children per callback; that made an 80,000-file directory take 15 s to list.
 - `MountManager` and `RamDisk._autoSaveLock` use the C# 13 `Lock` type. `FileNodeMap` uses a `ReaderWriterLockSlim` (`_syncRoot`): lookups/enumerations take the read lock, structural mutations the write lock.
 - WinFsp callbacks fire on driver threads; state access through `FileNodeMap`'s lock.
 - Auto-save timer: periodic path uses `Lock.TryEnter()` (skip if busy); `Dispose()` uses blocking `lock` (wait then final save).
 - `FileNodeMap.GetTotalAllocated()` is O(1) via incremental `_totalAllocated`. Only mutate `AllocationSize` through `UpdateAllocationSize()` — direct assignment drifts the cached total.
-- The low-memory guard (`MemoryHeadroomBudget`) charges memory actually materialized, not allocation-size growth (growth is sparse: a chunk gets a backing array only when written). New paths that allocate content must go through `FileContent.TryWriteFrom`/`TryResize`/`FillFromStream`, or charge a precomputed cost (e.g. `CloneCost`) first — calling `WriteFrom`/`Resize` directly bypasses the guard.
+- The low-memory guard (`MemoryHeadroomBudget`) charges memory actually materialized, not allocation-size growth (growth is sparse: a chunk gets a backing array only when written). New paths that allocate content must go through `FileContent.TryWriteFrom`/`TryResize`/`FillFromStream`, or charge a precomputed cost (e.g. `CloneCost`) first — calling `WriteFrom`/`Resize` directly bypasses the guard. A write the guard refuses also gives back the allocation it reserved. Growing a detached node (a handle on a file removed by format, restore or a replacing rename) returns `StatusFileDeleted`, not disk-full, and raises no `WriteRejected`.
 
 ### App layer patterns
 
@@ -138,6 +139,8 @@ No csproj sets `PublishSingleFile`; single-file is opt-in per publish via `-p:Pu
 `.github/workflows/ci.yml`: build + test on every push. `v*` tag → framework-dependent publish (`win-x64`, not self-contained) → GitHub Release with portable ZIP + Inno Setup installer. Installer bundles WinFsp MSI and auto-downloads .NET 10 Desktop Runtime if missing.
 
 The Inno Setup installer does **not** use single-file builds: CI publishes App/Cli/Service/wingetx into `publish-installer/` (copied to `installer/publish-fx/`) without the flag, while the portable ZIP is built from `publish-fx/` with `-p:PublishSingleFile=true`.
+
+The helper service's `ImagePath` must be quoted (`Program Files` has a space): `sc.exe` strips one level of quotes, hence `HelperServiceBinPathArgument` in the `.iss`; `QuoteHelperServicePath` repairs the unquoted value older installers wrote.
 
 Local installer test: publish App/Cli/Service (no single-file flag) into `installer/publish-fx/`, then `iscc.exe /DAppVersion=0.0.0-test installer/ManagedDrive.iss`.
 
