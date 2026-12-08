@@ -6,16 +6,28 @@ namespace ManagedDrive.Tests;
 
 public sealed class CliPipeClientTests : IDisposable
 {
+    /// <summary>
+    /// Read and write timeout for tests that expect an answer. Only there to keep a broken test
+    /// from hanging, so it is far above what a loaded machine needs.
+    /// </summary>
+    private static readonly TimeSpan AnswerExpectedTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Read and write timeout for tests whose subject is the timeout itself.
+    /// </summary>
+    private static readonly TimeSpan AbandonTimeout = TimeSpan.FromMilliseconds(200);
+
     public CliPipeClientTests()
     {
         CliPipeClient.TestPipeNameOverride = $"ManagedDrive-Test-Cli-{Guid.NewGuid()}";
-        CliPipeClient.TestReadTimeoutOverride = TimeSpan.FromMilliseconds(200);
+        CliPipeClient.TestReadTimeoutOverride = AnswerExpectedTimeout;
     }
 
     public void Dispose()
     {
         CliPipeClient.TestPipeNameOverride = null;
         CliPipeClient.TestReadTimeoutOverride = null;
+        CliPipeClient.TestConnectTimeoutOverride = null;
         CliPipeClient.TestTrace = null;
         CliPipeClient.TestCurrentUserSidOverride = null;
     }
@@ -41,7 +53,7 @@ public sealed class CliPipeClientTests : IDisposable
     /// <summary>
     /// A response longer than the old 64K-character limit is read in full.
     /// </summary>
-    [Fact(Timeout = 10_000)]
+    [Fact(Timeout = 60_000)]
     public async Task TrySend_ResponseLargerThanOldLimit_ReturnsFullResponse()
     {
         var pipeName = CliPipeClient.TestPipeNameOverride!;
@@ -71,6 +83,7 @@ public sealed class CliPipeClientTests : IDisposable
     public async Task TrySend_ServerAcceptsButNeverResponds_ReturnsTrueWithNoResponseFailureWithoutHanging()
     {
         var pipeName = CliPipeClient.TestPipeNameOverride!;
+        CliPipeClient.TestReadTimeoutOverride = AbandonTimeout;
 
         using var serverCts = new CancellationTokenSource();
 
@@ -115,6 +128,7 @@ public sealed class CliPipeClientTests : IDisposable
     public async Task TrySend_ServerNeverReadsRequest_ReturnsTrueWithNoResponseFailureWithoutHanging()
     {
         var pipeName = CliPipeClient.TestPipeNameOverride!;
+        CliPipeClient.TestReadTimeoutOverride = AbandonTimeout;
 
         // A zero-size inbound buffer, as the real server uses, makes the client's write complete
         // only once the server reads. The client can connect to this instance without the server
@@ -304,7 +318,7 @@ public sealed class CliPipeClientTests : IDisposable
     /// Verifies a server that only starts listening after the first attempts still gets the
     /// request, once it is up.
     /// </summary>
-    [Fact(Timeout = 20_000)]
+    [Fact(Timeout = 60_000)]
     public async Task SendWithRetryAsync_ServerStartsListeningLate_DeliversOnceItIsUp()
     {
         var pipeName = CliPipeClient.TestPipeNameOverride!;
@@ -317,7 +331,7 @@ public sealed class CliPipeClientTests : IDisposable
         }, TestContext.Current.CancellationToken);
 
         var response = await CliPipeClient.SendWithRetryAsync(
-            ["mount", "R:"], TimeSpan.FromSeconds(10), TimeSpan.FromMilliseconds(50));
+            ["mount", "R:"], TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(50));
 
         await serverTask;
         Assert.NotNull(response);
@@ -373,11 +387,7 @@ public sealed class CliPipeClientTests : IDisposable
     public async Task WatchAsync_ServerStreamsEvents_PassesThemInOrderUntilCancelled()
     {
         var source = new FakeCliEventSource();
-        using var server = new ManagedDrive.App.Cli.CliPipeServer(
-            CliPipeClient.TestPipeNameOverride!,
-            _ => Task.FromResult(new CliOutcome(true, string.Empty, null, 0)),
-            eventSource: source);
-        server.Start();
+        using var server = StartServer(source);
         var received = new List<CliResponse>();
         var gotThree = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -416,11 +426,7 @@ public sealed class CliPipeClientTests : IDisposable
     [Fact]
     public async Task WatchAsync_ServerRefuses_ReportsTheFailureAndEnds()
     {
-        using var server = new ManagedDrive.App.Cli.CliPipeServer(
-            CliPipeClient.TestPipeNameOverride!,
-            _ => Task.FromResult(new CliOutcome(true, string.Empty, null, 0)),
-            eventSource: null);
-        server.Start();
+        using var server = StartServer(eventSource: null);
         var received = new List<CliResponse>();
 
         var end = await CliPipeClient.WatchAsync(["watch"], received.Add, TestContext.Current.CancellationToken)
@@ -436,11 +442,7 @@ public sealed class CliPipeClientTests : IDisposable
     public async Task WatchAsync_ServerGoesAway_EndsAsClosed()
     {
         var source = new FakeCliEventSource();
-        var server = new ManagedDrive.App.Cli.CliPipeServer(
-            CliPipeClient.TestPipeNameOverride!,
-            _ => Task.FromResult(new CliOutcome(true, string.Empty, null, 0)),
-            eventSource: source);
-        server.Start();
+        var server = StartServer(source);
 
         var watching = CliPipeClient.WatchAsync(["watch"], _ => { }, TestContext.Current.CancellationToken);
         await source.WaitForSubscribersAsync(1);
@@ -448,6 +450,24 @@ public sealed class CliPipeClientTests : IDisposable
 
         var end = await watching.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(CliPipeClient.WatchEnd.Closed, end);
+    }
+
+    /// <summary>
+    /// Starts a real server on this test's pipe and makes the client wait for it: the server only
+    /// opens its pipe on a background task, which on a loaded machine can come after the client's
+    /// production connect timeout.
+    /// </summary>
+    /// <param name="eventSource">What feeds <c>watch</c> clients, or <c>null</c> to refuse them.</param>
+    /// <returns>The started server.</returns>
+    private static ManagedDrive.App.Cli.CliPipeServer StartServer(ICliEventSource? eventSource)
+    {
+        CliPipeClient.TestConnectTimeoutOverride = AnswerExpectedTimeout;
+        var server = new ManagedDrive.App.Cli.CliPipeServer(
+            CliPipeClient.TestPipeNameOverride!,
+            _ => Task.FromResult(new CliOutcome(true, string.Empty, null, 0)),
+            eventSource: eventSource);
+        server.Start();
+        return server;
     }
 
     private static async Task AwaitIgnoringCancellationAsync(Task task)

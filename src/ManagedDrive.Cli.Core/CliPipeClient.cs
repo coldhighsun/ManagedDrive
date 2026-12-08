@@ -13,7 +13,22 @@ namespace ManagedDrive.Cli.Core;
 /// </summary>
 public static class CliPipeClient
 {
-    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromMilliseconds(300);
+    /// <summary>
+    /// How long to wait for a running instance's pipe before concluding that nothing is listening.
+    /// </summary>
+    private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>
+    /// Test-only override for <see cref="DefaultConnectTimeout"/>; <see langword="null"/> means use
+    /// the production default. Lets a test whose server opens its pipe on a background task wait
+    /// for it instead of racing it. Set via <c>InternalsVisibleTo("ManagedDrive.Tests")</c>.
+    /// </summary>
+    internal static TimeSpan? TestConnectTimeoutOverride;
+
+    /// <summary>
+    /// Gets the connect timeout in effect.
+    /// </summary>
+    private static TimeSpan ConnectTimeout => TestConnectTimeoutOverride ?? DefaultConnectTimeout;
 
     /// <summary>
     /// Upper bound on waiting for the running instance's response line. This is a deadlock guard,
