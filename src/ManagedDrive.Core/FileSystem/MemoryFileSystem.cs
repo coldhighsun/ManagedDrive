@@ -887,6 +887,12 @@ public sealed class MemoryFileSystem : FileSystemBase
         node.FileData = aligned > 0 ? FileContent.CreateZeroed(aligned) : null;
         node.ContentVersion++;
 
+        // The new content must not inherit the old one's streams (e.g. its Zone.Identifier).
+        if (!node.IsStream)
+        {
+            NodeMap.RemoveStreams(node);
+        }
+
         var now = FileTimeNow();
         node.FileInfo.LastAccessTime = now;
         node.FileInfo.LastWriteTime = now;

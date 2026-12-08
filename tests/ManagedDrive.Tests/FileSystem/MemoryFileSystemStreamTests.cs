@@ -539,4 +539,40 @@ public sealed class MemoryFileSystemStreamTests
 
         return entries;
     }
+
+    /// <summary>
+    /// Replacing a file's content removes its streams and frees their space.
+    /// </summary>
+    [Fact]
+    public void Overwrite_FileWithStreams_RemovesThem()
+    {
+        var fs = NewFileSystem();
+        var file = CreateFile(fs, "\\a.txt");
+        CreateFile(fs, "\\a.txt:Zone.Identifier");
+        CreateFile(fs, "\\a.txtx");
+
+        var status = fs.Overwrite(file, null!, 0, false, 0, out _);
+
+        Assert.Equal(FileSystemBase.STATUS_SUCCESS, status);
+        Assert.False(fs.NodeMap.TryGet("\\a.txt:Zone.Identifier", out _));
+        Assert.True(fs.NodeMap.TryGet("\\a.txt", out _));
+        Assert.True(fs.NodeMap.TryGet("\\a.txtx", out _));
+    }
+
+    /// <summary>
+    /// Replacing a stream's content leaves the file and its other streams alone.
+    /// </summary>
+    [Fact]
+    public void Overwrite_Stream_KeepsTheOtherStreams()
+    {
+        var fs = NewFileSystem();
+        CreateFile(fs, "\\a.txt");
+        var stream = CreateFile(fs, "\\a.txt:one");
+        CreateFile(fs, "\\a.txt:two");
+
+        fs.Overwrite(stream, null!, 0, false, 0, out _);
+
+        Assert.True(fs.NodeMap.TryGet("\\a.txt:one", out _));
+        Assert.True(fs.NodeMap.TryGet("\\a.txt:two", out _));
+    }
 }
