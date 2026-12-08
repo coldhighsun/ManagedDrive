@@ -98,8 +98,9 @@ public sealed class SessionEndingSaveHandler
     /// <see langword="null"/>.
     /// </param>
     /// <param name="saveSource">
-    /// Supplies the saves to run; the mounted disks' <c>SaveToImageSafe</c> when <see langword="null"/>.
-    /// A seam for tests, which cannot mount real disks.
+    /// Supplies the saves to run; the mounted disks' <c>SaveToImageSafe</c>, plus a wait for an exit
+    /// save or unmount already running, when <see langword="null"/>. A seam for tests, which cannot
+    /// mount real disks.
     /// </param>
     /// <param name="blocks">
     /// The shutdown block reason to hold while saving; one backed by the main window when
@@ -117,7 +118,9 @@ public sealed class SessionEndingSaveHandler
     {
         _saveTimeout = saveTimeout ?? DefaultSaveTimeout;
         _followUpTimeout = followUpTimeout ?? DefaultFollowUpTimeout;
-        _saveSource = saveSource ?? (() => mountManager.GetAll().Select(disk => (Action)disk.SaveToImageSafe).ToList());
+        _saveSource = saveSource ?? (() => IncludeTeardown(
+            mountManager.GetAll().Select(disk => (Action)disk.SaveToImageSafe).ToList(),
+            mountManager.WaitForTeardownAsync()));
         _beforeSave = beforeSave;
         _mainWindowHandleProvider = mainWindowHandleProvider;
         _logger = logger;
@@ -256,6 +259,16 @@ public sealed class SessionEndingSaveHandler
         var remaining = _saveTimeout - Stopwatch.GetElapsedTime(started);
         return remaining > _followUpTimeout ? remaining : _followUpTimeout;
     }
+
+    /// <summary>
+    /// Adds a wait for <paramref name="teardown"/> to the saves while it is still running, so the
+    /// shutdown block reason is held until an exit save or unmount already in progress has finished.
+    /// </summary>
+    /// <param name="saves">The saves of the disks still mounted.</param>
+    /// <param name="teardown">The teardown already running.</param>
+    /// <returns>The saves, with the wait appended when needed.</returns>
+    internal static IReadOnlyList<Action> IncludeTeardown(IReadOnlyList<Action> saves, Task teardown) =>
+        teardown.IsCompleted ? saves : [.. saves, teardown.Wait];
 
     /// <summary>
     /// Starts the given saves in parallel on the thread pool.
