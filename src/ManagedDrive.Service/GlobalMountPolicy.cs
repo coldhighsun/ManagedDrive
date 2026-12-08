@@ -155,6 +155,18 @@ internal static class GlobalMountPolicy
     }
 
     /// <summary>
+    /// Whether the record of a publication may be dropped after trying to remove its symlink:
+    /// otherwise a symlink would be left with nothing to reconcile or unpublish it.
+    /// </summary>
+    /// <param name="removed">Whether the removal succeeded.</param>
+    /// <param name="queryTargets">The letter's definitions; <c>null</c> if they can't be queried.</param>
+    /// <param name="devicePath">The device the letter was published for.</param>
+    /// <returns><c>true</c> when the symlink is known to be gone.</returns>
+    public static bool MayForgetRecord(bool removed, Func<IReadOnlyList<string>?> queryTargets, string devicePath) =>
+        removed ||
+        (queryTargets() is { } targets && !targets.Contains(devicePath, StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>
     /// Whether the definition just created for a letter is its only one. The earlier
     /// "letter is free" check and the creation aren't atomic, and a DOS-device definition stacks
     /// on top of (or under) any other instead of failing, so this is re-checked afterwards to

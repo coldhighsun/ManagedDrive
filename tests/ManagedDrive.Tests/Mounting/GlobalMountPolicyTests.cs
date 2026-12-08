@@ -298,4 +298,30 @@ public sealed class GlobalMountPolicyTests
     {
         Assert.True(GlobalMountPolicy.MayChangeGlobalMounts(["S-1-1-0", "S-1-5-32-545"], allowNonAdmins: true));
     }
+
+    /// <summary>
+    /// A record survives a failed removal while the symlink may still be there.
+    /// </summary>
+    /// <param name="removed">Whether the removal succeeded.</param>
+    /// <param name="target">What the letter points at; empty for nothing, null if unknown.</param>
+    /// <param name="expected">Whether the record may be dropped.</param>
+    [Theory]
+    [InlineData(true, Device, true)]
+    [InlineData(false, Device, false)]
+    [InlineData(false, null, false)]
+    [InlineData(false, "", true)]
+    [InlineData(false, OtherDevice, true)]
+    public void MayForgetRecord_AfterRemoval_KeepsItWhileTheSymlinkMayExist(bool removed, string? target, bool expected)
+    {
+        IReadOnlyList<string>? targets = target switch
+        {
+            null => null,
+            "" => [],
+            _ => [target],
+        };
+
+        var result = GlobalMountPolicy.MayForgetRecord(removed, () => targets, Device);
+
+        Assert.Equal(expected, result);
+    }
 }
