@@ -371,7 +371,7 @@ internal static class SnapshotStore
     /// <see cref="ReadBlob"/> for the legacy whole-blob layout this format replaces. New compressed
     /// blobs are always flagged <see cref="BlobFlagZstd"/> — nothing writes gzip anymore, but blobs
     /// written before this flag existed stay gzip forever since content-addressed blobs already on
-    /// disk are only rewritten when their encryption state doesn't match <paramref name="cek"/>.
+    /// disk are only rewritten when they can't stand in for a new one (see <see cref="IsReusableBlob"/>).
     /// <para>
     /// The file may still be written to while this runs, so the content is read twice: once to
     /// hash it and check whether the blob already exists, then again to write a new blob. The
@@ -397,7 +397,7 @@ internal static class SnapshotStore
 
         var encrypted = cek is not null;
         var blobPath = HashToBlobPath(blobDirectory, hash);
-        if (IsReusableBlob(blobPath, encrypted))
+        if (IsReusableBlob(blobPath, cek))
         {
             return hash;
         }
@@ -471,12 +471,12 @@ internal static class SnapshotStore
             }
 
             // Overwriting is safe: a blob under this name was either rejected above because its
-            // encryption state doesn't match (every snapshot of this disk is read with the disk's
-            // current key, so it would leak plaintext or be unreadable), or it appeared since and
+            // encryption state or key doesn't match (every snapshot of this disk is read with the
+            // disk's current key, so it would leak plaintext or be unreadable), or it appeared since and
             // holds the same content. That avoids re-reading the existing blob's flag here.
             File.Move(tempPath, blobPath, overwrite: true);
         }
-        catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && IsReusableBlob(blobPath, encrypted))
+        catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && IsReusableBlob(blobPath, cek))
         {
             // Another writer already created this content-addressed blob; its bytes are
             // equivalent modulo compression, so no correctness issue. Clean up our temp file.
@@ -494,18 +494,38 @@ internal static class SnapshotStore
     }
 
     /// <summary>
-    /// Returns whether the blob at <paramref name="blobPath"/> exists and its flag byte matches
-    /// the requested encryption state, so it can stand in for a freshly written blob.
+    /// Returns whether the blob at <paramref name="blobPath"/> exists, matches the requested
+    /// encryption state and, if encrypted, ends under the key, so it can stand in for a freshly
+    /// written blob.
     /// </summary>
     /// <param name="blobPath">The content-addressed blob path to inspect.</param>
-    /// <param name="encrypted">Whether the caller needs an encrypted blob.</param>
-    private static bool IsReusableBlob(string blobPath, bool encrypted)
+    /// <param name="cek">The key the blob must be readable under, or <see langword="null"/> for a plaintext one.</param>
+    private static bool IsReusableBlob(string blobPath, byte[]? cek)
     {
         try
         {
             using var stream = new FileStream(blobPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var flag = stream.ReadByte();
-            return flag >= 0 && ((flag & BlobFlagEncrypted) != 0) == encrypted;
+            if (flag < 0 || ((flag & BlobFlagEncrypted) != 0) != (cek is not null))
+            {
+                return false;
+            }
+
+            if (cek is null)
+            {
+                return true;
+            }
+
+            // The directory may hold blobs of another key (the image path now names a place another
+            // disk used). A legacy unchunked blob can't be checked cheaply and is written again.
+            if ((flag & BlobFlagChunked) == 0)
+            {
+                return false;
+            }
+
+            var baseNonce = new byte[BlobNonceSize];
+            stream.ReadExactly(baseNonce);
+            return ChunkedGcm.EndsUnderKey(stream, cek, baseNonce);
         }
         catch (FileNotFoundException)
         {
@@ -515,11 +535,16 @@ internal static class SnapshotStore
         {
             return false;
         }
+        catch (EndOfStreamException)
+        {
+            return false;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // The blob exists but can't be opened right now (e.g. held exclusively by a scanner, or
-            // pending deletion): fall back to a plain existence check rather than fail the snapshot.
-            return File.Exists(blobPath);
+            // pending deletion). A plaintext blob falls back to a plain existence check rather than
+            // fail the snapshot; an encrypted one can't be trusted without checking its key.
+            return cek is null && File.Exists(blobPath);
         }
     }
 

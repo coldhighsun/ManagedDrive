@@ -268,4 +268,26 @@ public sealed class SnapshotStoreTests : IDisposable
 
         Assert.NotEqual(first, second);
     }
+
+    /// <summary>
+    /// A blob another key wrote is replaced, so the new snapshot can be read back.
+    /// </summary>
+    [Fact]
+    public void WriteBlob_ExistingBlobUnderAnotherKey_RewritesIt()
+    {
+        var blobDirectory = Path.Combine(_dir, "blobs");
+        byte[] data = [1, 2, 3, 4];
+        var content = FileContent.FromSpan(data, 512);
+        var key = DiskImageSerializer.GenerateCek();
+        var hash = SnapshotStore.WriteBlob(blobDirectory, content, data.Length, 0, DiskImageSerializer.GenerateCek());
+        var path = SnapshotStore.HashToBlobPath(blobDirectory, hash);
+        var foreign = File.ReadAllBytes(path);
+
+        SnapshotStore.WriteBlob(blobDirectory, content, data.Length, 0, key);
+        var rewritten = File.ReadAllBytes(path);
+        SnapshotStore.WriteBlob(blobDirectory, content, data.Length, 0, key);
+
+        Assert.NotEqual(foreign, rewritten);
+        Assert.Equal(rewritten, File.ReadAllBytes(path));
+    }
 }

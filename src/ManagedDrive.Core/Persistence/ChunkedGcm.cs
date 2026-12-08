@@ -86,6 +86,51 @@ internal static class ChunkedGcm
     }
 
     /// <summary>
+    /// Whether the chunked stream starting at <paramref name="source"/>'s position was written under
+    /// <paramref name="key"/> and is complete. Only the closing empty chunk is authenticated, so the
+    /// content is skipped rather than read.
+    /// </summary>
+    /// <param name="source">A seekable stream positioned at the first chunk.</param>
+    /// <param name="key">The key to check.</param>
+    /// <param name="baseNonce">The stream's base nonce.</param>
+    /// <returns><see langword="true"/> when the closing chunk authenticates under the key.</returns>
+    /// <exception cref="EndOfStreamException">The stream ends before its closing chunk.</exception>
+    internal static bool EndsUnderKey(Stream source, byte[] key, byte[] baseNonce)
+    {
+        Span<byte> lengthBytes = stackalloc byte[4];
+        Span<byte> tag = stackalloc byte[TagSize];
+        Span<byte> nonce = stackalloc byte[NonceSize];
+        for (var chunkIndex = 0; ; chunkIndex++)
+        {
+            source.ReadExactly(lengthBytes);
+            var length = BinaryPrimitives.ReadInt32LittleEndian(lengthBytes);
+            if (length < 0 || length > MaxChunkBytes)
+            {
+                return false;
+            }
+
+            source.ReadExactly(tag);
+            if (length > 0)
+            {
+                source.Seek(length, SeekOrigin.Current);
+                continue;
+            }
+
+            DeriveChunkNonce(baseNonce, chunkIndex, nonce);
+            using var aesGcm = new AesGcm(key, TagSize);
+            try
+            {
+                aesGcm.Decrypt(nonce, ReadOnlySpan<byte>.Empty, tag, Span<byte>.Empty);
+                return true;
+            }
+            catch (AuthenticationTagMismatchException)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
     /// Write-only <see cref="Stream"/> that buffers up to <see cref="ChunkSize"/> bytes at a
     /// time and, on each full buffer plus once more on <see cref="Complete"/>, AES-256-GCM-encrypts
     /// that chunk with a nonce derived via <see cref="DeriveChunkNonce(byte[], int)"/> and writes it to the
