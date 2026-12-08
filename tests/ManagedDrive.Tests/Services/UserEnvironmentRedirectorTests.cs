@@ -477,4 +477,22 @@ public sealed class UserEnvironmentRedirectorTests : IDisposable
         Assert.Null(_env.Read("NPM_CONFIG_CACHE"));
         Assert.False(written);
     }
+
+    /// <summary>
+    /// An apply that runs after the exit restore redirects nothing.
+    /// </summary>
+    [Fact]
+    public void ApplyDiskEffects_AfterRestoreAllAndClose_RedirectsNothing()
+    {
+        var mount = Path.Combine(_root, "disk");
+        Directory.CreateDirectory(mount);
+        var redirector = CreateRedirector();
+        redirector.RestoreAllAndClose();
+
+        var result = redirector.ApplyDiskEffects(DiskAt(mount, "NPM_CONFIG_CACHE", "npm"));
+
+        Assert.Empty(result.Applied);
+        Assert.Null(_env.Read("NPM_CONFIG_CACHE"));
+        Assert.Empty(_backups);
+    }
 }
