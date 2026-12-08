@@ -330,4 +330,71 @@ public sealed class SnapshotStoreTests : IDisposable
         output.Position = 0;
         Assert.False(ChunkedGcm.EndsUnderKey(output, DiskImageSerializer.GenerateCek(), baseNonce));
     }
+
+    /// <summary>
+    /// An encrypted blob whose key cannot be checked, being in the legacy layout or cut short, is
+    /// written again.
+    /// </summary>
+    /// <param name="legacyLayout">Whether to damage the layout flag rather than the length.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WriteBlob_ExistingEncryptedBlobThatCannotBeChecked_RewritesIt(bool legacyLayout)
+    {
+        var blobDirectory = Path.Combine(_dir, "blobs");
+        byte[] data = [1, 2, 3, 4];
+        var content = FileContent.FromSpan(data, 512);
+        var key = DiskImageSerializer.GenerateCek();
+        var hash = SnapshotStore.WriteBlob(blobDirectory, content, data.Length, 0, key);
+        var path = SnapshotStore.HashToBlobPath(blobDirectory, hash);
+        var original = File.ReadAllBytes(path);
+        var damaged = original[..^1];
+        if (legacyLayout)
+        {
+            damaged = [.. original];
+            damaged[0] &= unchecked((byte)~0b100);
+        }
+
+        File.WriteAllBytes(path, damaged);
+
+        SnapshotStore.WriteBlob(blobDirectory, content, data.Length, 0, key);
+
+        var rewritten = File.ReadAllBytes(path);
+        Assert.Equal(original.Length, rewritten.Length);
+        Assert.Equal(original[0], rewritten[0]);
+    }
+
+    /// <summary>
+    /// An encrypted blob that cannot be opened is not trusted to hold the right key.
+    /// </summary>
+    [Fact]
+    public void WriteBlob_ExistingEncryptedBlobHeldExclusively_FailsInsteadOfReusingIt()
+    {
+        var blobDirectory = Path.Combine(_dir, "blobs");
+        byte[] data = [1, 2, 3, 4];
+        var content = FileContent.FromSpan(data, 512);
+        var key = DiskImageSerializer.GenerateCek();
+        var hash = SnapshotStore.WriteBlob(blobDirectory, content, data.Length, 0, key);
+        using var held = new FileStream(SnapshotStore.HashToBlobPath(blobDirectory, hash), FileMode.Open, FileAccess.Read, FileShare.None);
+
+        var failure = Record.Exception(() => SnapshotStore.WriteBlob(blobDirectory, content, data.Length, 0, key));
+
+        Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+    }
+
+    /// <summary>
+    /// A chunk length no writer produces means the stream is not one of ours.
+    /// </summary>
+    /// <param name="length">The length field of the first chunk.</param>
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(int.MaxValue)]
+    public void EndsUnderKey_ImpossibleChunkLength_ReturnsFalse(int length)
+    {
+        var source = new MemoryStream([.. BitConverter.GetBytes(length), .. new byte[32]]);
+
+        var result = ChunkedGcm.EndsUnderKey(source, DiskImageSerializer.GenerateCek(), new byte[12]);
+
+        Assert.False(result);
+    }
 }
