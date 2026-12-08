@@ -407,14 +407,39 @@ begin
     Log('Helper service started.');
 end;
 
-procedure InstallHelperServiceSilently();
+// The sc.exe argument registering the helper's path *with* quotes. sc.exe strips one level of
+// quoting from its command line, so plain quotes would store an unquoted path with spaces, which
+// Windows resolves by trying "C:\Program.exe" first.
+function HelperServiceBinPathArgument(): string;
+begin
+  Result := '"\"' + ExpandConstant('{app}') + '\{#HelperServiceExeName}\""';
+end;
+
+// Quotes the registration earlier installers wrote unquoted. Only that exact value is touched, so a
+// service someone registered to another location stays as it is.
+procedure QuoteHelperServicePath();
 var
-  BinPath: string;
+  ImagePath: string;
   ResultCode: Integer;
 begin
-  BinPath := '"' + ExpandConstant('{app}') + '\{#HelperServiceExeName}"';
+  if not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\{#HelperServiceName}', 'ImagePath', ImagePath) then
+    exit;
 
-  if not Exec('sc.exe', Format('create {#HelperServiceName} binPath= %s start= auto', [BinPath]), '',
+  if CompareText(ImagePath, ExpandConstant('{app}') + '\{#HelperServiceExeName}') <> 0 then
+    exit;
+
+  if not Exec('sc.exe', Format('config {#HelperServiceName} binPath= %s', [HelperServiceBinPathArgument()]), '',
+    SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log('Failed to launch sc.exe to quote the helper service path: ' + SysErrorMessage(ResultCode))
+  else
+    Log(Format('"sc config {#HelperServiceName}" returned exit code %d.', [ResultCode]));
+end;
+
+procedure InstallHelperServiceSilently();
+var
+  ResultCode: Integer;
+begin
+  if not Exec('sc.exe', Format('create {#HelperServiceName} binPath= %s start= auto', [HelperServiceBinPathArgument()]), '',
     SW_HIDE, ewWaitUntilTerminated, ResultCode) then
   begin
     Log('Failed to launch sc.exe to create the helper service: ' + SysErrorMessage(ResultCode));
@@ -486,6 +511,7 @@ begin
     else
     begin
       // Already stopped in ssInstall above; start it again now that the new binary is in place.
+      QuoteHelperServicePath();
       Log('Starting helper service with the updated binary.');
       StartHelperService();
     end;

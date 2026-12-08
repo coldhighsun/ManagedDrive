@@ -209,7 +209,7 @@ WinFsp mounts a drive letter into the **current logon session's** device namespa
 - Installer builds (`ManagedDrive-Setup-*.exe`) register and remove the service automatically — no action needed.
 - Portable ZIP: install it yourself from an elevated (Administrator) terminal in the extracted folder:
   ```
-  sc create ManagedDriveHelper binPath= "%cd%\ManagedDriveHelper.exe" start= auto
+  sc create ManagedDriveHelper binPath= "\"%cd%\ManagedDriveHelper.exe\"" start= auto
   sc start ManagedDriveHelper
   ```
   Remove later with `sc stop ManagedDriveHelper` then `sc delete ManagedDriveHelper`. Entirely optional — ManagedDrive works normally without it; skipping it just leaves failure mode 1 unresolved.
