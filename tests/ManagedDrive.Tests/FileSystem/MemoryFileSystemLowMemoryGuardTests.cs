@@ -213,4 +213,87 @@ public sealed class MemoryFileSystemLowMemoryGuardTests
             Marshal.FreeHGlobal(ptr);
         }
     }
+
+    /// <summary>
+    /// A refused extending write gives back the disk capacity its growth reserved.
+    /// </summary>
+    [Fact]
+    public void Write_ExtendingFileDeniedByLowMemoryGuard_ReleasesTheReservedCapacity()
+    {
+        var fs = new MemoryFileSystem(1024 * 1024 * 1024, "Label", availableMemoryProvider: () => 0);
+        fs.Create("\\file.bin", 0, 0, (uint)FileAttributes.Normal, [], 0,
+            out var fileNode, out _, out _, out _);
+
+        var status = WriteBytes(fs, fileNode!, 1024 * 1024, 4096, out _);
+
+        Assert.Equal(StatusInsufficientResources, status);
+        Assert.Equal(0UL, ((FileNode)fileNode!).FileInfo.AllocationSize);
+        Assert.Equal(0UL, fs.NodeMap.GetTotalAllocated());
+    }
+
+    /// <summary>
+    /// A handle left on a file that was replaced wholesale cannot grow it, and that is not
+    /// reported as the disk being full.
+    /// </summary>
+    [Fact]
+    public void Write_GrowingAReplacedFile_ReturnsFileDeletedWithoutReportingDiskFull()
+    {
+        var fs = new MemoryFileSystem(1024 * 1024, "Label");
+        fs.Create("\\file.bin", 0, 0, (uint)FileAttributes.Normal, [], 0,
+            out var fileNode, out _, out _, out _);
+        var rejections = new List<WriteRejectionReason>();
+        fs.WriteRejected += rejections.Add;
+        Assert.True(fs.TryReplaceContents(new MemoryFileSystem(1024 * 1024, "Empty").NodeMap, out _));
+
+        var status = WriteBytes(fs, fileNode!, 0, 4096, out _);
+
+        Assert.Equal(MemoryFileSystem.StatusFileDeleted, status);
+        Assert.Empty(rejections);
+    }
+
+    /// <summary>
+    /// A refused extension of a file that already has content leaves its sizes as they were.
+    /// </summary>
+    [Fact]
+    public async Task Write_ExtendingAFileWithContentDenied_KeepsItsSizes()
+    {
+        var available = ulong.MaxValue;
+        var fs = new MemoryFileSystem(1024 * 1024 * 1024, "Label", availableMemoryProvider: () => available);
+        fs.Create("\\file.bin", 0, 0, (uint)FileAttributes.Normal, [], 0,
+            out var fileNode, out _, out _, out _);
+        Assert.Equal(0, WriteBytes(fs, fileNode!, 0, 4096, out _));
+        var node = (FileNode)fileNode!;
+        var fileSize = node.FileInfo.FileSize;
+        var allocationSize = node.FileInfo.AllocationSize;
+        available = 0;
+
+        // The budget trusts what it last read for a short while.
+        await Task.Delay(TimeSpan.FromMilliseconds(MemoryHeadroomBudget.DefaultRefreshMs * 3), TestContext.Current.CancellationToken);
+
+        var status = WriteBytes(fs, fileNode!, 512 * 1024 * 1024, 4096, out _);
+
+        Assert.Equal(StatusInsufficientResources, status);
+        Assert.Equal(fileSize, node.FileInfo.FileSize);
+        Assert.Equal(allocationSize, node.FileInfo.AllocationSize);
+        Assert.Equal(allocationSize, fs.NodeMap.GetTotalAllocated());
+    }
+
+    /// <summary>
+    /// Setting the size of a replaced file, or overwriting it with a preallocation, reports it as
+    /// deleted.
+    /// </summary>
+    [Fact]
+    public void SetFileSizeAndOverwrite_GrowingAReplacedFile_ReturnFileDeleted()
+    {
+        var fs = new MemoryFileSystem(1024 * 1024, "Label");
+        fs.Create("\\file.bin", 0, 0, (uint)FileAttributes.Normal, [], 0,
+            out var fileNode, out var fileDesc, out _, out _);
+        Assert.True(fs.TryReplaceContents(new MemoryFileSystem(1024 * 1024, "Empty").NodeMap, out _));
+
+        var resized = fs.SetFileSize(fileNode!, fileDesc!, 4096, false, out _);
+        var overwritten = fs.Overwrite(fileNode!, fileDesc!, (uint)FileAttributes.Normal, false, 4096, out _);
+
+        Assert.Equal(MemoryFileSystem.StatusFileDeleted, resized);
+        Assert.Equal(MemoryFileSystem.StatusFileDeleted, overwritten);
+    }
 }
