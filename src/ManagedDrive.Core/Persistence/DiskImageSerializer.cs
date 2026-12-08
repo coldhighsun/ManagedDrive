@@ -1205,6 +1205,13 @@ public static class DiskImageSerializer
     /// <param name="nodeMap">The freshly loaded node map.</param>
     private static void DropInvalidStreams(FileNodeMap nodeMap)
     {
+        // First, so a stream is not dropped just because its path is cased differently from its file.
+        var repaired = nodeMap.RepairParentCasing();
+        if (repaired > 0)
+        {
+            Logger.LogInformation("Corrected the parent folder casing of {Count} loaded paths.", repaired);
+        }
+
         foreach (var path in nodeMap.RemoveInvalidStreams())
         {
             Logger.LogWarning("Dropped invalid alternate data stream '{Path}' while loading an image.", path);
