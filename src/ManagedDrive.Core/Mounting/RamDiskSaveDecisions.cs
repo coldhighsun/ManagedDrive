@@ -178,6 +178,31 @@ internal static class RamDiskSaveDecisions
         cekRotatedSinceLastSave || configuredPersistImagePath != lastSavedImagePath;
 
     /// <summary>
+    /// The capacity an image-backed disk mounts with: what the caller asked for, since that is the
+    /// saved profile or the user's latest edit and the image header can be older. The header's value
+    /// only applies when the caller asked for none. The result is still raised to fit the content
+    /// (see <c>RamDisk.ResolveEffectiveCapacity</c>).
+    /// </summary>
+    /// <param name="requestedCapacity">The capacity in the mount options.</param>
+    /// <param name="savedCapacity">The capacity in the image header.</param>
+    /// <returns>The capacity to mount with.</returns>
+    internal static ulong ResolveLoadCapacity(ulong requestedCapacity, ulong savedCapacity) =>
+        requestedCapacity > 0 ? requestedCapacity : savedCapacity;
+
+    /// <summary>
+    /// Whether a just-loaded image must be marked for saving because it mounted with a capacity its
+    /// header does not name; otherwise mounting the image by itself would bring the old value back.
+    /// </summary>
+    /// <param name="mountedCapacity">The capacity the disk mounted with.</param>
+    /// <param name="savedCapacity">The capacity in the image header.</param>
+    /// <param name="saveImageOnExit">Whether the disk saves its image on exit.</param>
+    /// <param name="readOnly">Whether the disk is read-only.</param>
+    /// <returns><see langword="true"/> when the header has to be rewritten by a save.</returns>
+    internal static bool LoadedCapacityNeedsSave(
+        ulong mountedCapacity, ulong savedCapacity, bool saveImageOnExit, bool readOnly) =>
+        mountedCapacity != savedCapacity && saveImageOnExit && !readOnly;
+
+    /// <summary>
     /// Whether a changed capacity can be written straight into the header of the disk's existing
     /// image instead of marking the disk dirty (and so copying the whole image on the next save).
     /// The image qualifies only if the options keep the same image path and that file is the one the

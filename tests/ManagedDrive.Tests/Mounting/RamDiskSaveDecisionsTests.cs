@@ -287,4 +287,29 @@ public sealed class RamDiskSaveDecisionsTests : IDisposable
     /// <param name="minutes">The minutes, or <c>null</c>.</param>
     /// <returns>The interval, or <c>null</c>.</returns>
     private static TimeSpan? Minutes(uint? minutes) => minutes is { } m ? TimeSpan.FromMinutes(m) : null;
+    /// <summary>
+    /// The requested capacity wins over the header unless none was requested.
+    /// </summary>
+    [Theory]
+    [InlineData(8_000UL, 2_000UL, 8_000UL)]
+    [InlineData(2_000UL, 8_000UL, 2_000UL)]
+    [InlineData(0UL, 8_000UL, 8_000UL)]
+    public void ResolveLoadCapacity_RequestedAndSaved_PrefersRequestedUnlessZero(ulong requested, ulong saved, ulong expected)
+    {
+        Assert.Equal(expected, RamDiskSaveDecisions.ResolveLoadCapacity(requested, saved));
+    }
+
+    /// <summary>
+    /// A save is needed only when the capacity changed on a disk that saves its image.
+    /// </summary>
+    [Theory]
+    [InlineData(8_000UL, 2_000UL, true, false, true)]
+    [InlineData(2_000UL, 2_000UL, true, false, false)]
+    [InlineData(8_000UL, 2_000UL, false, false, false)]
+    [InlineData(8_000UL, 2_000UL, true, true, false)]
+    public void LoadedCapacityNeedsSave_CapacityAndSaveOptions_TrueOnlyWhenHeaderWouldBeRewritten(
+        ulong mounted, ulong saved, bool saveOnExit, bool readOnly, bool expected)
+    {
+        Assert.Equal(expected, RamDiskSaveDecisions.LoadedCapacityNeedsSave(mounted, saved, saveOnExit, readOnly));
+    }
 }
