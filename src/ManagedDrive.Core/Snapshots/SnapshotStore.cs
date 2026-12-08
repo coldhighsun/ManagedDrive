@@ -62,7 +62,8 @@ internal static class SnapshotStore
     /// any blob: its path, whether it is a directory, its logical file size, and (for files)
     /// the SHA-256 hash of its content.
     /// </summary>
-    internal readonly record struct SnapshotEntry(string Path, bool IsDirectory, ulong FileSize, byte[]? Hash);
+    internal readonly record struct SnapshotEntry(
+        string Path, bool IsDirectory, ulong FileSize, byte[]? Hash, byte[]? ReparseData);
 
     /// <summary>
     /// Returns the shared blob directory for snapshots of <paramref name="mainImagePath"/>.
@@ -229,7 +230,7 @@ internal static class SnapshotStore
                 }
             }
 
-            entries.Add(new(path, isDirectory, header.FileSize, hash));
+            entries.Add(new(path, isDirectory, header.FileSize, hash, header.ReparseData));
         }
 
         return entries;
