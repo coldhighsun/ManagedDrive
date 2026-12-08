@@ -159,6 +159,28 @@ public sealed class MemoryFileSystemCloneTests
         Assert.False(target.NodeMap.TryGet("\\big.bin", out _));
     }
 
+    /// <summary>
+    /// The ceiling is checked against what was copied, not the total read from the source earlier.
+    /// </summary>
+    [Fact]
+    public void TryReplaceContents_CopiesBiggerThanTheSourceTotal_ReturnsFalse()
+    {
+        // Stands in for a source written to during the clone: its content exceeds its recorded size.
+        var source = new MemoryFileSystem(1024 * 1024, "Source");
+        source.NodeMap.Add("\\grown.bin", new()
+        {
+            FileInfo = { FileAttributes = (uint)FileAttributes.Normal },
+            FileData = FileContent.CreateZeroed(64 * 1024),
+        });
+        var target = new MemoryFileSystem(16 * 1024, "Target");
+
+        var ok = target.TryReplaceContents(source.NodeMap, out var error);
+
+        Assert.False(ok);
+        Assert.NotNull(error);
+        Assert.False(target.NodeMap.TryGet("\\grown.bin", out _));
+    }
+
     [Fact]
     public void TryReplaceContents_ReadOnlyTarget_ReturnsFalse()
     {

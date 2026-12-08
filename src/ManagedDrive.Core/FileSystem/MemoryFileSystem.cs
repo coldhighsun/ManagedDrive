@@ -1523,6 +1523,13 @@ public sealed class MemoryFileSystem : FileSystemBase
             ? nodes
             : nodes.Select(kvp => KeyValuePair.Create(kvp.Key, kvp.Value.Clone())).ToList();
 
+        // Summed over the copies: the source stays writable, so it may have grown since the check above.
+        needed = 0;
+        foreach (var kvp in replacement)
+        {
+            needed += kvp.Value.FileInfo.AllocationSize;
+        }
+
         // Checked again under the map's write lock: the check above is only an early exit, and a
         // capacity change (TryUpdateCapacity) does not wait for the caller's locks, so it may have
         // lowered the ceiling since.
