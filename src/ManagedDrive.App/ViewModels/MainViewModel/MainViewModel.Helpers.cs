@@ -868,6 +868,18 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>
+    /// Runs <see cref="ArchiveNodeMapBuilder.PeekArchive"/> off the UI thread.
+    /// </summary>
+    /// <param name="archivePath">The archive to inspect.</param>
+    /// <returns>The size of its content in bytes and the suggested volume label.</returns>
+    private static Task<(ulong TotalBytes, string VolumeLabel)> PeekArchiveAsync(string archivePath) =>
+        Task.Run(() =>
+        {
+            ArchiveNodeMapBuilder.PeekArchive(archivePath, out var totalBytes, out var volumeLabel);
+            return (totalBytes, volumeLabel);
+        });
+
+    /// <summary>
     /// Creates the progress reporter for an operation shown in the busy overlay. Reports are merged
     /// and delivered to <see cref="BusyOverlayViewModel.Report"/> at <see cref="DispatcherPriority.Background"/>,
     /// so a flood of reports from the worker thread (one per node or segment) cannot starve the
