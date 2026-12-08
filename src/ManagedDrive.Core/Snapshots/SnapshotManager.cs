@@ -355,6 +355,8 @@ public static partial class SnapshotManager
                 continue;
             }
 
+            var linkChanged = path != "\\" && !node.ReparseData.AsSpan().SequenceEqual(snapshotEntry.ReparseData);
+
             // A path whose type changed (file replaced by a directory or vice versa) is a removal
             // of the old node plus an addition of the new one, not "unchanged".
             if (node.IsDirectory != snapshotEntry.IsDirectory)
@@ -369,6 +371,12 @@ public static partial class SnapshotManager
                 }
 
                 typeChangedPaths.Add(path);
+                continue;
+            }
+
+            if (linkChanged)
+            {
+                modifiedFiles.Add(path);
                 continue;
             }
 
@@ -746,11 +754,59 @@ public static partial class SnapshotManager
         if (SweptImagePaths.TryAdd(mainImagePath, 0))
         {
             StartPendingBlobDeletes(mainImagePath);
+            DeleteLeftoverTempFiles(mainImagePath);
         }
 
         var indexPath = BuildSnapshotPath(mainImagePath, timestampUtc);
         SnapshotStore.Write(
             nodeMap, capacityBytes, volumeLabel, indexPath, BlobDirectory(mainImagePath), level, cek, progress, finalCapacityBytes);
+    }
+
+    /// <summary>
+    /// Removes the temporary index and blob files a snapshot interrupted by a crash or power loss
+    /// left behind; nothing else would ever delete them.
+    /// </summary>
+    /// <param name="mainImagePath">The disk's image path.</param>
+    internal static void DeleteLeftoverTempFiles(string mainImagePath)
+    {
+        const string Suffix = ".tmp";
+        try
+        {
+            var directory = Path.GetDirectoryName(mainImagePath);
+            var baseName = SnapshotStore.SnapshotBaseName(mainImagePath);
+            var leftovers = new List<string>();
+            if (!string.IsNullOrEmpty(directory) && Directory.Exists(directory))
+            {
+                leftovers.AddRange(Directory.EnumerateFiles(directory, $"{baseName}.*.mdr{Suffix}").Where(path =>
+                {
+                    var match = SnapshotPattern().Match(Path.GetFileName(path)[..^Suffix.Length]);
+                    return match.Success && string.Equals(match.Groups["base"].Value, baseName, StringComparison.OrdinalIgnoreCase);
+                }));
+            }
+
+            var blobDirectory = BlobDirectory(mainImagePath);
+            if (Directory.Exists(blobDirectory))
+            {
+                leftovers.AddRange(Directory.EnumerateFiles(blobDirectory, "*.blob.*" + Suffix, SearchOption.AllDirectories));
+            }
+
+            foreach (var path in leftovers)
+            {
+                // One file that can't be deleted must not keep the others around.
+                try
+                {
+                    File.Delete(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Logger.LogWarning(ex, "Failed to remove leftover snapshot temporary file '{Path}'", path);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Logger.LogWarning(ex, "Failed to remove leftover snapshot temporary files of '{Path}'", mainImagePath);
+        }
     }
 
     private static string BlobDirectory(string mainImagePath) => SnapshotStore.ComputeBlobDirectory(mainImagePath);

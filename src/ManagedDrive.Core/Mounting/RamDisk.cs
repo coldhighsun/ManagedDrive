@@ -108,6 +108,11 @@ public sealed class RamDisk : IDisposable
     /// </summary>
     private bool _cekRotatedSinceLastSave;
 
+    /// <summary>
+    /// Set while the last attempted snapshot failed. Guarded by <see cref="_autoSaveLock"/>.
+    /// </summary>
+    private bool _snapshotFailed;
+
     private RamDisk(MemoryFileSystem fs, FileSystemHost host, DiskOptions options)
     {
         _fs = fs;
@@ -178,7 +183,8 @@ public sealed class RamDisk : IDisposable
     /// Raised after every successful write of the disk image, whoever triggered it: a manual or
     /// CLI save, a snapshot, the periodic auto-save timer, or the final save on unmount. Fires on
     /// whichever thread saved, not the UI thread, while <see cref="_autoSaveLock"/> may be held,
-    /// so handlers must be quick and must not call back into this disk.
+    /// so handlers must be quick and must not call back into this disk. Also raised when a snapshot
+    /// that had failed is written on an auto-save retry.
     /// </summary>
     public event EventHandler? ImageSaved;
 
@@ -1008,6 +1014,9 @@ public sealed class RamDisk : IDisposable
 
             _fs.NodeMap.ClearAll();
             _fs.MarkContentChanged();
+
+            // A snapshot that failed before the format must not be retried for the empty disk.
+            _snapshotFailed = false;
 
             // Write the empty disk out right away so the image file exists again, instead of
             // waiting for the next auto-save or the exit save. The format itself has succeeded by
@@ -2072,6 +2081,7 @@ public sealed class RamDisk : IDisposable
     /// Forwards <see cref="MemoryFileSystem.WriteRejected"/> as <see cref="WriteRejected"/>.
     /// </summary>
     /// <param name="reason">Why the write was refused.</param>
+    /// <param name="reportFailure">Whether a failure raises <see cref="SaveFailed"/>.</param>
     private void OnWriteRejected(WriteRejectionReason reason) => WriteRejected?.Invoke(reason);
 
     /// <summary>
@@ -2090,12 +2100,32 @@ public sealed class RamDisk : IDisposable
 
         try
         {
-            if (NeedsSave())
+            // A tick already running when the timer was disposed must not write for a disk that
+            // is going away; only SaveToImage checks that itself.
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            var needsSave = NeedsSave();
+            if (RamDiskSaveDecisions.HasAutoSaveWork(needsSave, _snapshotFailed))
             {
                 // Runs while the user may be working in the app, so it leaves cores free for the UI.
                 using var interactive = SaveParallelism.BeginInteractive();
-                SaveToImage();
-                TryWriteSnapshot();
+                if (needsSave)
+                {
+                    SaveToImage();
+                    TryWriteSnapshot();
+                }
+                else
+                {
+                    // The failure was reported when it happened; repeating it on every tick
+                    // would notify the user for as long as the cause lasts.
+                    TryWriteSnapshot(reportFailure: false);
+
+                    // The retry succeeded, which ends the failure reported for it.
+                    ImageSaved?.Invoke(this, EventArgs.Empty);
+                }
             }
         }
         catch
@@ -2118,24 +2148,15 @@ public sealed class RamDisk : IDisposable
     /// accumulating redundant, identical snapshots. Must be called while
     /// <see cref="_autoSaveLock"/> is held.
     /// </summary>
-    private void TryWriteSnapshot(IProgress<double>? progress = null, CancellationToken cancellationToken = default)
+    private void TryWriteSnapshot(IProgress<double>? progress = null, CancellationToken cancellationToken = default, bool reportFailure = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (Options.PersistImagePath is not { } path)
+        if (Options.PersistImagePath is not { } path ||
+            (Options.MaxSnapshotCount is null && Options.MaxSnapshotSizeBytes is null) ||
+            IsUnchangedSinceLatestSnapshot(path))
         {
-            progress?.Report(1.0);
-            return;
-        }
-
-        if (Options.MaxSnapshotCount is null && Options.MaxSnapshotSizeBytes is null)
-        {
-            progress?.Report(1.0);
-            return;
-        }
-
-        if (IsUnchangedSinceLatestSnapshot(path))
-        {
+            _snapshotFailed = false;
             progress?.Report(1.0);
             return;
         }
@@ -2159,6 +2180,7 @@ public sealed class RamDisk : IDisposable
                 finalCapacityBytes: () => capacityWatch.Peak);
 
             SnapshotManager.Prune(path, Options.MaxSnapshotCount, Options.MaxSnapshotSizeBytes);
+            _snapshotFailed = false;
         }
         catch (OperationCanceledException)
         {
@@ -2166,7 +2188,12 @@ public sealed class RamDisk : IDisposable
         }
         catch (Exception ex)
         {
-            SaveFailed?.Invoke(this, ex);
+            _snapshotFailed = true;
+            if (reportFailure)
+            {
+                SaveFailed?.Invoke(this, ex);
+            }
+
             throw;
         }
     }

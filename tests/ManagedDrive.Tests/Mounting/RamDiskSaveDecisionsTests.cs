@@ -350,4 +350,21 @@ public sealed class RamDiskSaveDecisionsTests : IDisposable
     {
         Assert.Equal(expected, RamDiskSaveDecisions.LoadedCapacityNeedsSave(mounted, saved, saveOnExit, readOnly));
     }
+
+    /// <summary>
+    /// A failed snapshot keeps the auto-save tick working although the image is saved.
+    /// </summary>
+    /// <param name="needsSave">Whether the image needs saving.</param>
+    /// <param name="snapshotFailed">Whether the last snapshot failed.</param>
+    /// <param name="expected">Whether the tick has work.</param>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public void HasAutoSaveWork_FailedSnapshot_IsRetried(bool needsSave, bool snapshotFailed, bool expected)
+    {
+        var result = RamDiskSaveDecisions.HasAutoSaveWork(needsSave, snapshotFailed);
+
+        Assert.Equal(expected, result);
+    }
 }

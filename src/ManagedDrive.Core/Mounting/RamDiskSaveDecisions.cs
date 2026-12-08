@@ -285,4 +285,13 @@ internal static class RamDiskSaveDecisions
             return false;
         }
     }
+
+    /// <summary>
+    /// Whether an auto-save tick has anything to do: the image needs saving, or the snapshot of an
+    /// already saved state failed and has to be written again.
+    /// </summary>
+    /// <param name="needsSave">Whether the image needs saving.</param>
+    /// <param name="snapshotFailed">Whether the last attempted snapshot failed.</param>
+    /// <returns><see langword="true"/> when the tick must not be skipped.</returns>
+    internal static bool HasAutoSaveWork(bool needsSave, bool snapshotFailed) => needsSave || snapshotFailed;
 }

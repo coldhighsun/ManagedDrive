@@ -1330,4 +1330,76 @@ public sealed class SnapshotManagerTests : IDisposable
         nodeMap.Add(path, MakeFile(content));
         SnapshotManager.WriteSnapshot(nodeMap, 1024, "Label", mainImagePath, timestampUtc, level);
     }
+
+    /// <summary>
+    /// A link pointed somewhere else is a change, although its name, type and size are not.
+    /// </summary>
+    [Fact]
+    public void DiffAgainstCurrent_LinkTargetChanged_IsAModification()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var image = Path.Combine(directory, "disk.mdr");
+            var map = new FileNodeMap();
+            map.Add("\\", new() { FileInfo = { FileAttributes = (uint)FileAttributes.Directory } });
+            var link = new FileNode
+            {
+                FileInfo = { FileAttributes = (uint)(FileAttributes.Directory | FileAttributes.ReparsePoint) },
+                ReparseData = [3, 0, 0, 0xA0, 4, 0, 0, 0, 1, 2, 3, 4],
+            };
+            map.Add("\\link", link);
+            SnapshotManager.WriteSnapshot(map, 1024 * 1024, "L", image, DateTimeOffset.UtcNow, 0);
+            var snapshot = SnapshotManager.ListSnapshots(image)[0].Path;
+            Assert.False(SnapshotManager.DiffAgainstCurrent(snapshot, map).HasChanges);
+
+            link.ReparseData = [3, 0, 0, 0xA0, 4, 0, 0, 0, 1, 2, 3, 5];
+
+            Assert.Equal(["\\link"], SnapshotManager.DiffAgainstCurrent(snapshot, map).ModifiedFiles);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Only the temporary files of this image's snapshots and blobs are removed.
+    /// </summary>
+    [Fact]
+    public void DeleteLeftoverTempFiles_AfterAnInterruptedSnapshot_RemovesOnlyItsFiles()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var blobs = Path.Combine(directory, "disk.snapblobs", "ab");
+        Directory.CreateDirectory(blobs);
+        try
+        {
+            string Create(string path)
+            {
+                File.WriteAllText(path, "x");
+                return path;
+            }
+
+            var index = Create(Path.Combine(directory, "disk.20260101-000000.mdr.tmp"));
+            var blob = Create(Path.Combine(blobs, "abcd.blob.0123.tmp"));
+            string[] kept =
+            [
+                Create(Path.Combine(directory, "disk.mdr.tmp")),
+                Create(Path.Combine(directory, "other.20260101-000000.mdr.tmp")),
+                Create(Path.Combine(directory, "disk.20260101-000000.mdr")),
+                Create(Path.Combine(blobs, "abcd.blob")),
+            ];
+
+            SnapshotManager.DeleteLeftoverTempFiles(Path.Combine(directory, "disk.mdr"));
+
+            Assert.False(File.Exists(index));
+            Assert.False(File.Exists(blob));
+            Assert.All(kept, path => Assert.True(File.Exists(path)));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 }
