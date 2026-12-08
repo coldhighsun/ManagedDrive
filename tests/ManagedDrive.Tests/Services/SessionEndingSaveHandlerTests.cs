@@ -354,6 +354,49 @@ public sealed class SessionEndingSaveHandlerTests
 
         Assert.Null(exception);
     }
+
+    /// <summary>
+    /// Nothing is added once the teardown has finished.
+    /// </summary>
+    [Fact]
+    public void IncludeTeardown_FinishedTeardown_AddsNothing()
+    {
+        IReadOnlyList<Action> saves = [() => { }];
+
+        var result = SessionEndingSaveHandler.IncludeTeardown(saves, Task.CompletedTask);
+
+        Assert.Same(saves, result);
+    }
+
+    /// <summary>
+    /// A running teardown keeps the set of saves unfinished.
+    /// </summary>
+    [Fact]
+    public async Task IncludeTeardown_RunningTeardown_SavesFinishOnlyAfterIt()
+    {
+        var teardown = new TaskCompletionSource();
+
+        var saves = SessionEndingSaveHandler.IncludeTeardown([], teardown.Task);
+        var all = SessionEndingSaveHandler.StartSaves(saves, _ => { });
+
+        Assert.Single(saves);
+        Assert.False(all.IsCompleted);
+        teardown.SetResult();
+        await all.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    /// There is nothing to wait for before or after disposing an empty manager.
+    /// </summary>
+    [Fact]
+    public void WaitForTeardownAsync_NothingRunning_IsCompleted()
+    {
+        using var manager = new MountManager();
+
+        Assert.True(manager.WaitForTeardownAsync().IsCompleted);
+        manager.Dispose();
+        Assert.True(manager.WaitForTeardownAsync().IsCompleted);
+    }
 }
 
 public sealed class TempDirCompatCheckerMountPointTests

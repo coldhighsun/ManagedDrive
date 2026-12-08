@@ -38,6 +38,12 @@ public sealed class MountManager : IDisposable
     private bool _disposed;
 
     /// <summary>
+    /// Completes when the first <see cref="Dispose(Action{RamDisk, double}?)"/> call has finished
+    /// saving and unmounting; <c>null</c> until one starts. Guarded by <see cref="_syncRoot"/>.
+    /// </summary>
+    private TaskCompletionSource? _disposal;
+
+    /// <summary>
     /// How often <see cref="_activityPollTimer"/> checks for activity recorded by
     /// <see cref="OnDiskContentAccessed"/> and, if any, raises <see cref="ActivityDetected"/>.
     /// </summary>
@@ -103,6 +109,10 @@ public sealed class MountManager : IDisposable
     /// reported later can be delivered earlier — it must be thread-safe and must not assume order
     /// (keep the highest fraction seen per disk). It should return quickly.
     /// </summary>
+    /// <remarks>
+    /// A call made while another one is still running waits for that one instead of returning
+    /// early, so no caller can let the process exit mid-save.
+    /// </remarks>
     /// <param name="onProgress">Optional progress callback.</param>
     public void Dispose(Action<RamDisk, double>? onProgress)
     {
@@ -111,14 +121,64 @@ public sealed class MountManager : IDisposable
         List<RamDisk> all;
         Task[] pendingUnmounts;
 
+        Task? earlier;
+        TaskCompletionSource? disposal = null;
+
         lock (_syncRoot)
         {
+            earlier = _disposal?.Task;
+            if (earlier is null)
+            {
+                _disposal = disposal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
             _disposed = true;
             all = [.. _disks.Values];
             _disks.Clear();
             pendingUnmounts = [.. _unmountsInFlight];
         }
 
+        if (earlier is not null)
+        {
+            earlier.Wait();
+            WaitForPendingUnmounts(pendingUnmounts);
+            return;
+        }
+
+        try
+        {
+            DisposeDisks(all, pendingUnmounts, onProgress);
+        }
+        finally
+        {
+            disposal!.SetResult();
+        }
+    }
+
+    /// <summary>
+    /// Completes when the teardown work already running has finished: a
+    /// <see cref="Dispose(Action{RamDisk, double}?)"/> call and the <see cref="Unmount"/> calls
+    /// still saving. Their disks are no longer listed by <see cref="GetAll"/>, so anything that
+    /// must not let the process die mid-save (session ending) has to wait for this as well.
+    /// </summary>
+    /// <returns>A task that never faults; already completed when nothing is running.</returns>
+    public Task WaitForTeardownAsync()
+    {
+        lock (_syncRoot)
+        {
+            Task[] tasks = _disposal is null ? [.. _unmountsInFlight] : [.. _unmountsInFlight, _disposal.Task];
+            return Task.WhenAll(tasks);
+        }
+    }
+
+    /// <summary>
+    /// The body of the first <see cref="Dispose(Action{RamDisk, double}?)"/> call.
+    /// </summary>
+    /// <param name="all">The disks taken from <see cref="_disks"/>.</param>
+    /// <param name="pendingUnmounts">The unmounts that were still running.</param>
+    /// <param name="onProgress">Optional progress callback.</param>
+    private void DisposeDisks(List<RamDisk> all, Task[] pendingUnmounts, Action<RamDisk, double>? onProgress)
+    {
         var count = all.Count;
 
         if (count == 0)
