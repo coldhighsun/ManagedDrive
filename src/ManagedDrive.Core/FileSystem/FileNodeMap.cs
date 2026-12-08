@@ -752,16 +752,17 @@ public sealed class FileNodeMap : IDisposable
     /// <param name="marker">
     /// When non-<c>null</c>, child entries whose name is &lt;= this value are skipped.
     /// </param>
+    /// <param name="maxCount">The most children to return.</param>
     /// <returns>
     /// A sequence of (path, node) pairs for immediate children of <paramref name="dirPath"/>.
     /// </returns>
-    public IReadOnlyList<KeyValuePair<string, FileNode>> GetChildren(string dirPath, string? marker)
+    public IReadOnlyList<KeyValuePair<string, FileNode>> GetChildren(string dirPath, string? marker, int maxCount = int.MaxValue)
     {
         List<KeyValuePair<string, FileNode>> matches = [];
         _syncRoot.EnterReadLock();
         try
         {
-            ScanImmediateChildren(dirPath, marker, matches);
+            ScanImmediateChildren(dirPath, marker, matches, maxCount);
         }
         finally
         {
@@ -802,8 +803,9 @@ public sealed class FileNodeMap : IDisposable
     /// <param name="matches">
     /// Receives every matching child; when <c>null</c>, the scan stops at the first match.
     /// </param>
+    /// <param name="maxCount">The scan stops once <paramref name="matches"/> holds this many.</param>
     /// <returns><c>true</c> if at least one matching child was found.</returns>
-    private bool ScanImmediateChildren(string dirPath, string? marker, List<KeyValuePair<string, FileNode>>? matches)
+    private bool ScanImmediateChildren(string dirPath, string? marker, List<KeyValuePair<string, FileNode>>? matches, int maxCount = int.MaxValue)
     {
         // For root "\" (length 1) the prefix equals dirPath itself; for others append "\"
         var prefix = dirPath.Length == 1 ? dirPath : (dirPath + "\\");
@@ -866,6 +868,10 @@ public sealed class FileNodeMap : IDisposable
                 }
 
                 matches.Add(new(path, _map[path]));
+                if (matches.Count >= maxCount)
+                {
+                    return true;
+                }
             }
 
             if (resumeAt == null)

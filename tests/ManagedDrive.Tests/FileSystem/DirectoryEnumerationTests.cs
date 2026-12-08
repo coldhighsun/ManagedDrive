@@ -142,4 +142,50 @@ public sealed class DirectoryEnumerationTests
     {
         FileInfo = { FileAttributes = (uint)FileAttributes.Normal },
     };
+
+    /// <summary>
+    /// A directory larger than one batch lists every child once, in order, across batch borders
+    /// that fall on subdirectories with content of their own.
+    /// </summary>
+    /// <param name="caseSensitive">The name comparison of the disk.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Build_ManyChildren_ListsEachOnceAcrossBatches(bool caseSensitive)
+    {
+        var map = new FileNodeMap(caseSensitive);
+        map.Add("\\", MakeDir());
+        var expected = new List<string>();
+        for (var i = 0; i < 3000; i++)
+        {
+            var name = $"item{i:D5}";
+            expected.Add(name);
+            map.Add($"\\{name}", MakeDir());
+            map.Add($"\\{name}\\inner.txt", MakeFile());
+        }
+
+        var names = Enumerate(map, "\\", pattern: null, marker: null);
+
+        Assert.Equal(expected, names);
+    }
+
+    /// <summary>
+    /// Batches whose names the pattern all rejects do not end the enumeration.
+    /// </summary>
+    [Fact]
+    public void Build_PatternMatchingOnlyAfterTheFirstBatch_StillFindsTheMatch()
+    {
+        var map = new FileNodeMap();
+        map.Add("\\", MakeDir());
+        for (var i = 0; i < DirContext.FirstBatchSize * 5; i++)
+        {
+            map.Add($"\\a{i:D5}.log", MakeFile());
+        }
+
+        map.Add("\\z.txt", MakeFile());
+
+        var names = Enumerate(map, "\\", pattern: "*.txt", marker: null);
+
+        Assert.Equal(new[] { "z.txt" }, names);
+    }
 }

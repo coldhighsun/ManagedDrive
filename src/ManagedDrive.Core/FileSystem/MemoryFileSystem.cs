@@ -947,10 +947,10 @@ public sealed class MemoryFileSystem : FileSystemBase
 
     /// <summary>
     /// Returns the next directory entry during a <c>ReadDirectory</c> operation.
-    /// On the first call (<paramref name="context"/> is <c>null</c>), a complete, snapshot-based
-    /// list of entries is built (including <c>.</c> and <c>..</c>), filtered by
-    /// <paramref name="pattern"/> and positioned after <paramref name="marker"/>.
-    /// Subsequent calls advance through the same list.
+    /// On the first call (<paramref name="context"/> is <c>null</c>), a <see cref="DirContext"/>
+    /// is started (including <c>.</c> and <c>..</c>), filtered by <paramref name="pattern"/> and
+    /// positioned after <paramref name="marker"/>. Subsequent calls advance through it, fetching
+    /// the children in batches.
     /// </summary>
     /// <returns>
     /// <c>true</c> if an entry was written to <paramref name="fileName"/> and
