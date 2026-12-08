@@ -91,6 +91,12 @@ public sealed class RamDisk : IDisposable
     /// </summary>
     private bool _skipFinalSave;
 
+    /// <summary>
+    /// The configured image path that had no file when the disk was mounted and has not been written
+    /// since, or <c>null</c>. See <see cref="RamDiskSaveDecisions.WouldOverwriteUnseenImage"/>.
+    /// </summary>
+    private string? _pathWithoutImageAtMount;
+
     private string? _lastSavedImagePath;
     private string? _password;
 
@@ -347,6 +353,9 @@ public sealed class RamDisk : IDisposable
     /// <exception cref="ImagePasswordIncorrectException">
     /// Thrown when <paramref name="password"/> does not match the one the image was encrypted with.
     /// </exception>
+    /// <exception cref="DirectoryNotFoundException">
+    /// Thrown when the image does not exist and the drive or share that should hold it is unavailable.
+    /// </exception>
     /// <param name="progress">
     /// Optional progress reporter, updated with a fraction in [0, 1]. For the archive-extraction
     /// path (<see cref="DiskOptions.SourceArchivePath"/>) this is a byte-weighted fraction of
@@ -372,6 +381,7 @@ public sealed class RamDisk : IDisposable
         ArchiveImportReport? archiveCaseMerges = null;
         byte[]? cek = null;
         var loadedFromPersistImagePath = false;
+        string? pathWithoutImageAtMount = null;
         var cancellableProgress = CancellableProgress.Wrap(progress, cancellationToken);
 
         // A save killed mid-write (e.g. at shutdown) leaves its .tmp behind, whether or not the
@@ -464,6 +474,17 @@ public sealed class RamDisk : IDisposable
         }
         else
         {
+            if (options.PersistImagePath is { } missingImagePath)
+            {
+                if (RamDiskSaveDecisions.IsImageRootUnavailable(missingImagePath, Directory.Exists))
+                {
+                    throw new DirectoryNotFoundException(
+                        $"The drive or share holding the disk image is not available: '{missingImagePath}'.");
+                }
+
+                pathWithoutImageAtMount = missingImagePath;
+            }
+
             fs = new(options.CapacityBytes, options.VolumeLabel, options.ReadOnly, caseSensitive: options.CaseSensitive);
         }
 
@@ -500,6 +521,7 @@ public sealed class RamDisk : IDisposable
             OriginalCapacityBytesOnLoad = originalCapacity,
             ArchiveCaseMerges = archiveCaseMerges,
         };
+        disk._pathWithoutImageAtMount = pathWithoutImageAtMount;
 
         if (loadedFromPersistImagePath)
         {
@@ -1131,6 +1153,29 @@ public sealed class RamDisk : IDisposable
     }
 
     /// <summary>
+    /// Whether the file now at the image path is one this disk never saw (see
+    /// <see cref="RamDiskSaveDecisions.WouldOverwriteUnseenImage"/>). Callers must hold
+    /// <see cref="_autoSaveLock"/>.
+    /// </summary>
+    private bool IsImageUnseen() =>
+        RamDiskSaveDecisions.WouldOverwriteUnseenImage(
+            _pathWithoutImageAtMount, Options.PersistImagePath, File.Exists(Options.PersistImagePath));
+
+    /// <summary>
+    /// Refuses to touch an image this disk never saw, or its snapshots. Callers must hold
+    /// <see cref="_autoSaveLock"/>.
+    /// </summary>
+    /// <exception cref="IOException">Thrown when <see cref="IsImageUnseen"/> holds.</exception>
+    private void ThrowIfImageIsUnseen()
+    {
+        if (IsImageUnseen())
+        {
+            throw new IOException(
+                $"'{Options.PersistImagePath}' appeared after this disk was mounted empty, so it was not overwritten. Unmount the disk from the app, discarding its changes, and mount it again to load that image.");
+        }
+    }
+
+    /// <summary>
     /// Writes the image once for <see cref="SaveToImageCore"/>. Callers must hold
     /// <see cref="_autoSaveLock"/>.
     /// </summary>
@@ -1152,6 +1197,8 @@ public sealed class RamDisk : IDisposable
 
         try
         {
+            ThrowIfImageIsUnseen();
+
             DiskImageSerializer.SaveIncremental(
                 _fs.NodeMap,
                 savedCapacity,
@@ -1174,6 +1221,11 @@ public sealed class RamDisk : IDisposable
                 "Failed to save disk image to {ImagePath}: {Error}", Options.PersistImagePath, ex.Message);
             SaveFailed?.Invoke(this, ex);
             throw;
+        }
+
+        if (FilePathComparison.AreSame(_pathWithoutImageAtMount, Options.PersistImagePath))
+        {
+            _pathWithoutImageAtMount = null;
         }
 
         _cekRotatedSinceLastSave = false;
@@ -1314,6 +1366,9 @@ public sealed class RamDisk : IDisposable
             {
                 if (RamDiskSaveDecisions.ShouldGenerateNewCek(_cek))
                 {
+                    // The snapshots deleted below would belong to that other image.
+                    ThrowIfImageIsUnseen();
+
                     // Nothing is committed until the plaintext snapshots are gone: if deleting
                     // them fails, a CEK assigned first would leave the disk holding a key but no
                     // password, so later saves stay plaintext while new snapshots are encrypted

@@ -287,6 +287,7 @@ public sealed class RamDiskSaveDecisionsTests : IDisposable
     /// <param name="minutes">The minutes, or <c>null</c>.</param>
     /// <returns>The interval, or <c>null</c>.</returns>
     private static TimeSpan? Minutes(uint? minutes) => minutes is { } m ? TimeSpan.FromMinutes(m) : null;
+
     /// <summary>
     /// The requested capacity wins over the header unless none was requested.
     /// </summary>
@@ -297,6 +298,43 @@ public sealed class RamDiskSaveDecisionsTests : IDisposable
     public void ResolveLoadCapacity_RequestedAndSaved_PrefersRequestedUnlessZero(ulong requested, ulong saved, ulong expected)
     {
         Assert.Equal(expected, RamDiskSaveDecisions.ResolveLoadCapacity(requested, saved));
+    }
+
+    /// <summary>
+    /// Only the root of the image path decides whether its location is available.
+    /// </summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void IsImageRootUnavailable_RootExistence_ReturnsOpposite(bool rootExists, bool expected)
+    {
+        var asked = new List<string>();
+
+        var result = RamDiskSaveDecisions.IsImageRootUnavailable(
+            @"Q:\images\disk.mdr",
+            path =>
+            {
+                asked.Add(path);
+                return rootExists;
+            });
+
+        Assert.Equal(expected, result);
+        Assert.Equal([@"Q:\"], asked);
+    }
+
+    /// <summary>
+    /// Only a file that appeared at the path without an image is protected.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\img\disk.mdr", @"c:\IMG\disk.mdr", true, true)]
+    [InlineData(@"C:\img\disk.mdr", @"C:\img\disk.mdr", false, false)]
+    [InlineData(@"C:\img\disk.mdr", @"C:\img\other.mdr", true, false)]
+    [InlineData(null, @"C:\img\disk.mdr", true, false)]
+    [InlineData(@"C:\img\disk.mdr", null, true, false)]
+    public void WouldOverwriteUnseenImage_PathAndFileState_TrueOnlyForAppearedFile(
+        string? absentAtMount, string? configured, bool exists, bool expected)
+    {
+        Assert.Equal(expected, RamDiskSaveDecisions.WouldOverwriteUnseenImage(absentAtMount, configured, exists));
     }
 
     /// <summary>

@@ -203,6 +203,39 @@ internal static class RamDiskSaveDecisions
         mountedCapacity != savedCapacity && saveImageOnExit && !readOnly;
 
     /// <summary>
+    /// Whether the drive or share that should hold the image cannot be reached, in which case the
+    /// absence of the image says nothing and mounting an empty disk would be wrong.
+    /// </summary>
+    /// <param name="imagePath">The configured image path.</param>
+    /// <param name="directoryExists">Tells whether a directory exists.</param>
+    /// <returns><see langword="true"/> when the root of the path is missing.</returns>
+    internal static bool IsImageRootUnavailable(string imagePath, Func<string, bool> directoryExists)
+    {
+        var root = Path.GetPathRoot(Path.GetFullPath(imagePath));
+        return !string.IsNullOrEmpty(root) && !directoryExists(root);
+    }
+
+    /// <summary>
+    /// Whether a save would replace an image the disk has never seen: there was none at this path
+    /// when the disk was mounted (so it started empty), and a file is there now, e.g. because a
+    /// removable drive or network share became reachable only after the mount.
+    /// </summary>
+    /// <param name="pathWithoutImageAtMount">
+    /// The image path that had no file at mount time and has not been written since, or <c>null</c>.
+    /// </param>
+    /// <param name="configuredPersistImagePath">The image path about to be written.</param>
+    /// <param name="configuredFileExists">Whether a file exists at that path now.</param>
+    /// <returns><see langword="true"/> when the save must be refused.</returns>
+    internal static bool WouldOverwriteUnseenImage(
+        string? pathWithoutImageAtMount,
+        string? configuredPersistImagePath,
+        bool configuredFileExists) =>
+        pathWithoutImageAtMount is not null &&
+        configuredPersistImagePath is not null &&
+        configuredFileExists &&
+        FilePathComparison.AreSame(pathWithoutImageAtMount, configuredPersistImagePath);
+
+    /// <summary>
     /// Whether a changed capacity can be written straight into the header of the disk's existing
     /// image instead of marking the disk dirty (and so copying the whole image on the next save).
     /// The image qualifies only if the options keep the same image path and that file is the one the
