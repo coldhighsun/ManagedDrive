@@ -261,7 +261,8 @@ public sealed class MemoryFileSystemLowMemoryGuardTests
         var fs = new MemoryFileSystem(1024 * 1024 * 1024, "Label", availableMemoryProvider: () => available);
         fs.Create("\\file.bin", 0, 0, (uint)FileAttributes.Normal, [], 0,
             out var fileNode, out _, out _, out _);
-        Assert.Equal(0, WriteBytes(fs, fileNode!, 0, 4096, out _));
+        // Whole chunks, so the later growth is sparse and it is the write itself that is refused.
+        Assert.Equal(0, WriteBytes(fs, fileNode!, 0, FileContent.ChunkSize * 2, out _));
         var node = (FileNode)fileNode!;
         var fileSize = node.FileInfo.FileSize;
         var allocationSize = node.FileInfo.AllocationSize;
@@ -295,5 +296,39 @@ public sealed class MemoryFileSystemLowMemoryGuardTests
 
         Assert.Equal(MemoryFileSystem.StatusFileDeleted, resized);
         Assert.Equal(MemoryFileSystem.StatusFileDeleted, overwritten);
+    }
+
+    /// <summary>
+    /// A refused write into preallocated space keeps the preallocation.
+    /// </summary>
+    [Fact]
+    public void Write_IntoPreallocatedSpaceDenied_KeepsTheAllocation()
+    {
+        var fs = new MemoryFileSystem(1024 * 1024 * 1024, "Label", availableMemoryProvider: () => 0);
+        fs.Create("\\file.bin", 0, 0, (uint)FileAttributes.Normal, [], 0,
+            out var fileNode, out var fileDesc, out _, out _);
+        Assert.Equal(0, fs.SetFileSize(fileNode!, fileDesc!, FileContent.ChunkSize * 4, true, out _));
+        var node = (FileNode)fileNode!;
+
+        var status = WriteBytes(fs, fileNode!, 0, 4096, out _);
+
+        Assert.Equal(StatusInsufficientResources, status);
+        Assert.Equal(0UL, node.FileInfo.FileSize);
+        Assert.Equal((ulong)FileContent.ChunkSize * 4, node.FileInfo.AllocationSize);
+    }
+
+    /// <summary>
+    /// Preallocating past the capacity on overwrite is a full disk, not a deleted file.
+    /// </summary>
+    [Fact]
+    public void Overwrite_PreallocatingPastCapacity_ReturnsDiskFull()
+    {
+        var fs = new MemoryFileSystem(1024 * 1024, "Label");
+        fs.Create("\\file.bin", 0, 0, (uint)FileAttributes.Normal, [], 0,
+            out var fileNode, out var fileDesc, out _, out _);
+
+        var status = fs.Overwrite(fileNode!, fileDesc!, (uint)FileAttributes.Normal, false, 2 * 1024 * 1024, out _);
+
+        Assert.Equal(unchecked((int)0xC000007F), status);
     }
 }

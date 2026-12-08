@@ -1402,4 +1402,34 @@ public sealed class SnapshotManagerTests : IDisposable
             Directory.Delete(directory, recursive: true);
         }
     }
+
+    /// <summary>
+    /// A leftover that cannot be deleted does not keep the others around.
+    /// </summary>
+    [Fact]
+    public void DeleteLeftoverTempFiles_OneFileInUse_StillRemovesTheOthers()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var held = Path.Combine(directory, "disk.20260101-000000.mdr.tmp");
+            var other = Path.Combine(directory, "disk.20260102-000000.mdr.tmp");
+            var unrelated = Path.Combine(directory, "disk.notes.mdr.tmp");
+            File.WriteAllText(other, "x");
+            File.WriteAllText(unrelated, "x");
+            using (new FileStream(held, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                SnapshotManager.DeleteLeftoverTempFiles(Path.Combine(directory, "disk.mdr"));
+            }
+
+            Assert.True(File.Exists(held));
+            Assert.False(File.Exists(other));
+            Assert.True(File.Exists(unrelated));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 }
