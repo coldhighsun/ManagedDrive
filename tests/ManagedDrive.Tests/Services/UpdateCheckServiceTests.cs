@@ -434,4 +434,59 @@ public sealed class UpdateCheckServiceTests : IDisposable
         public Task<string> ReadAssetTextAsync(GitHubAsset asset, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
     }
+
+    /// <summary>
+    /// Recorded values are put back; without a usable record the Windows default is written.
+    /// </summary>
+    /// <param name="applied">The redirection recorded for TEMP, or <c>null</c> for no record.</param>
+    /// <param name="original">What TEMP held before the redirection.</param>
+    /// <param name="expected">The expected TEMP value; <c>null</c> for the Windows default.</param>
+    [Theory]
+    [InlineData(@"R:\Temp", @"D:\Temp", @"D:\Temp")]
+    [InlineData(null, @"D:\Temp", null)]
+    [InlineData(@"R:\Other", @"D:\Temp", null)]
+    [InlineData(@"R:\Temp", @"S:\Temp", null)]
+    public void BuildInstallTemp_RecordedValue_UsedOnlyWhenStillRedirectedAndOffRamDisks(
+        string? applied, string original, string? expected)
+    {
+        var current = new UserTempSnapshot(new(@"R:\Temp", Microsoft.Win32.RegistryValueKind.String), null);
+        ManagedDrive.App.Models.EnvRedirectBackup[] backups = applied is null
+            ? []
+            : [new() { Variable = "TEMP", MountPoint = "R:", AppliedValue = applied, OriginalText = original }];
+
+        var result = UpdateCheckService.BuildInstallTemp(current, backups, path => !path.StartsWith("D:", StringComparison.Ordinal));
+
+        Assert.Equal(expected ?? @"%USERPROFILE%\AppData\Local\Temp", result.Temp?.Text);
+    }
+
+    /// <summary>
+    /// A variable that did not exist before the redirection is removed again.
+    /// </summary>
+    [Fact]
+    public void BuildInstallTemp_VariableWasNotSet_ReturnsNullForIt()
+    {
+        var current = new UserTempSnapshot(new(@"R:\Temp", Microsoft.Win32.RegistryValueKind.String), null);
+
+        var result = UpdateCheckService.BuildInstallTemp(
+            current,
+            [new() { Variable = "TEMP", MountPoint = "R:", AppliedValue = @"R:\Temp" }],
+            path => path.StartsWith("R:", StringComparison.Ordinal));
+
+        Assert.Null(result.Temp);
+    }
+
+    /// <summary>
+    /// A TMP the user keeps off the RAM disks is not touched while TEMP is moved.
+    /// </summary>
+    [Fact]
+    public void BuildInstallTemp_ValueOffRamDisks_IsKept()
+    {
+        var custom = new UserTempValue(@"D:\tmp", Microsoft.Win32.RegistryValueKind.String);
+        var current = new UserTempSnapshot(new(@"R:\Temp", Microsoft.Win32.RegistryValueKind.String), custom);
+
+        var result = UpdateCheckService.BuildInstallTemp(
+            current, [], path => path.StartsWith("R:", StringComparison.Ordinal));
+
+        Assert.Equal(custom, result.Tmp);
+    }
 }
