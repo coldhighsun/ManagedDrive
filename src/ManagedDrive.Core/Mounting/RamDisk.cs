@@ -320,7 +320,21 @@ public sealed class RamDisk : IDisposable
     /// <summary>
     /// Gets the number of items (files, folders and streams, not the root) on this RAM disk.
     /// </summary>
-    public int ItemCount => _fs.NodeMap.ItemCount;
+    public int ItemCount
+    {
+        get
+        {
+            try
+            {
+                return ReadNodeMap(nodeMap => nodeMap.ItemCount);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Read by the UI while the disk is being unmounted.
+                return 0;
+            }
+        }
+    }
 
     /// <summary>
     /// Finds pairs of names on this disk that differ only by case, which turning case sensitivity
@@ -328,8 +342,9 @@ public sealed class RamDisk : IDisposable
     /// </summary>
     /// <param name="maxExamples">The most pairs to return; the scan stops once it has that many.</param>
     /// <returns>The colliding (first, second) path pairs.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown when the disk has been disposed.</exception>
     public IReadOnlyList<(string First, string Second)> FindCaseCollisions(int maxExamples) =>
-        _fs.NodeMap.FindCaseCollisions(maxExamples);
+        ReadNodeMap(nodeMap => nodeMap.FindCaseCollisions(maxExamples));
 
     /// <summary>
     /// Creates and mounts a new RAM disk according to the supplied options.
