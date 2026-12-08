@@ -45,9 +45,9 @@ public sealed partial class GlobalMountManager(ILogger<GlobalMountManager> logge
             // A record whose device has gone away is only waiting for the next reconciliation
             // sweep; clear it now so it neither blocks nor is mistaken for the caller's own.
             var recorded = ReadRegistryEntry(letter);
-            if (recorded != null && !NativeMethods.DeviceExists(recorded.DevicePath))
+            if (recorded != null && !NativeMethods.DeviceExists(recorded.DevicePath) &&
+                TryRemoveSymlink(letter, recorded.DevicePath))
             {
-                NativeMethods.RemoveGlobalSymlink(letter, recorded.DevicePath);
                 DeleteRegistryEntry(letter);
                 recorded = null;
             }
@@ -132,8 +132,7 @@ public sealed partial class GlobalMountManager(ILogger<GlobalMountManager> logge
                     continue;
                 }
 
-                if (!NativeMethods.RemoveGlobalSymlink(letter, devicePath) &&
-                    SymlinkMayStillExist(letter, devicePath))
+                if (!TryRemoveSymlink(letter, devicePath))
                 {
                     // Keep the record so the next pass retries instead of leaking the symlink.
                     continue;
@@ -197,6 +196,18 @@ public sealed partial class GlobalMountManager(ILogger<GlobalMountManager> logge
             return (true, $"Unpublished {letter}");
         }
     }
+
+    /// <summary>
+    /// Removes the global symlink and says whether its record may now be dropped.
+    /// </summary>
+    /// <param name="letter">The drive letter, in <c>"X:"</c> form.</param>
+    /// <param name="devicePath">The device path the letter was published for.</param>
+    /// <returns><c>false</c> when the symlink may still be defined, so the record must stay.</returns>
+    private static bool TryRemoveSymlink(string letter, string devicePath) =>
+        GlobalMountPolicy.MayForgetRecord(
+            NativeMethods.RemoveGlobalSymlink(letter, devicePath),
+            () => NativeMethods.QueryDosDeviceTargets(letter),
+            devicePath);
 
     /// <summary>
     /// Whether the global symlink <paramref name="letter"/> -&gt; <paramref name="devicePath"/> may
