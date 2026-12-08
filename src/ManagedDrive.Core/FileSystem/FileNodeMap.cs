@@ -233,6 +233,8 @@ public sealed class FileNodeMap : IDisposable
                 return CreateResult.NameCollision;
             }
 
+            filePath = WithStoredParentCasingCore(filePath);
+
             switch (GetParentStateCore(filePath))
             {
                 case ParentState.Missing:
@@ -343,6 +345,96 @@ public sealed class FileNodeMap : IDisposable
         }
 
         return parent.IsDirectory ? ParentState.Directory : ParentState.NotDirectory;
+    }
+
+    /// <summary>
+    /// <paramref name="filePath"/> with the part naming its parent (for a stream, its file) spelled
+    /// as that node is stored. Callers reach a node in any casing on a case-insensitive disk, but a
+    /// path keeping theirs would be cut off from its parent once the disk is loaded case-sensitive.
+    /// Caller must hold the read (or write) lock.
+    /// </summary>
+    /// <param name="filePath">Absolute file-system path.</param>
+    /// <returns>The path to store.</returns>
+    private string WithStoredParentCasingCore(string filePath)
+    {
+        var length = AlternateStreamName.IsStreamKey(filePath)
+            ? AlternateStreamName.OwnerOf(filePath).Length
+            : filePath.LastIndexOf('\\');
+
+        return length > 0 && _map.TryGetValue(filePath[..length], out var parent)
+            ? string.Concat(parent.FilePath, filePath.AsSpan(length))
+            : filePath;
+    }
+
+    /// <summary>
+    /// Respells loaded paths whose parent part differs only by case from the stored parent, which
+    /// older versions could write. On a case-sensitive map such a node has no parent at all, so it
+    /// is attached to the one directory (or file, for a stream) matching it ignoring case, if there
+    /// is exactly one and the new path is free.
+    /// </summary>
+    /// <returns>The number of nodes respelled.</returns>
+    internal int RepairParentCasing()
+    {
+        _syncRoot.EnterWriteLock();
+        try
+        {
+            // Parents first: files and directories by depth, then the streams.
+            var keys = _sortedKeys
+                .OrderBy(AlternateStreamName.IsStreamKey)
+                .ThenBy(key => key.AsSpan().Count('\\'))
+                .ToList();
+            // Only a case-sensitive map can miss a parent that exists in another casing. Keyed by the
+            // paths before any respelling, which stay equal ignoring case.
+            var ignoringCase = CaseSensitive
+                ? _map.Values.ToLookup(node => node.FilePath, StringComparer.OrdinalIgnoreCase)
+                : null;
+            var repaired = 0;
+            foreach (var key in keys)
+            {
+                var length = AlternateStreamName.IsStreamKey(key)
+                    ? AlternateStreamName.OwnerOf(key).Length
+                    : key.LastIndexOf('\\');
+                if (length <= 0)
+                {
+                    continue;
+                }
+
+                var parentPath = key[..length];
+                if (!_map.TryGetValue(parentPath, out var parent))
+                {
+                    var candidates = ignoringCase?[parentPath].Take(2).ToList();
+                    if (candidates is not [var only])
+                    {
+                        continue;
+                    }
+
+                    parent = only;
+                }
+
+                var newKey = string.Concat(parent.FilePath, key.AsSpan(length));
+                if (string.Equals(newKey, key, StringComparison.Ordinal) ||
+                    (!string.Equals(newKey, key, Comparison) && _map.ContainsKey(newKey)))
+                {
+                    continue;
+                }
+
+                var node = _map[key];
+                _map.Remove(key);
+                _sortedKeys.Remove(key);
+                node.FilePath = newKey;
+                node.LeafName = ComputeLeafName(newKey);
+                node.MetadataVersion++;
+                _map[newKey] = node;
+                _sortedKeys.Add(newKey);
+                repaired++;
+            }
+
+            return repaired;
+        }
+        finally
+        {
+            _syncRoot.ExitWriteLock();
+        }
     }
 
     /// <summary>
@@ -1269,6 +1361,8 @@ public sealed class FileNodeMap : IDisposable
 
                 RemoveSubtreeCore(newFileName);
             }
+
+            newFileName = WithStoredParentCasingCore(newFileName);
 
             if (node.IsDirectory)
             {

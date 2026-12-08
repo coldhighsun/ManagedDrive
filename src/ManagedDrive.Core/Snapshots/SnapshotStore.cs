@@ -181,6 +181,7 @@ internal static class SnapshotStore
             nodeMap.AddLoaded(path, node);
         }
 
+        nodeMap.RepairParentCasing();
         foreach (var path in nodeMap.RemoveInvalidStreams())
         {
             Logger.LogWarning("Dropped invalid alternate data stream '{Path}' while loading a snapshot.", path);

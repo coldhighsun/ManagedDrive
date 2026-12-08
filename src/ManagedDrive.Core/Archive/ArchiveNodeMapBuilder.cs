@@ -136,6 +136,8 @@ public static class ArchiveNodeMapBuilder
             throw new InvalidDataException($"Not a supported archive file: {archivePath}", ex);
         }
 
+        // An archive may spell one folder several ways across its entries.
+        nodeMap.RepairParentCasing();
         progress?.Report(1.0);
         return nodeMap;
     }

@@ -365,6 +365,31 @@ public sealed class ArchiveNodeMapBuilderTests
         }
     }
 
+    /// <summary>
+    /// A folder spelled differently by a later entry does not leave that spelling on the entry's path.
+    /// </summary>
+    [Fact]
+    public void BuildNodeMap_FolderSpelledTwoWays_StoresTheFoldersCasing()
+    {
+        var path = CreateZip(entries =>
+        {
+            entries.Add("Folder/a.txt", new byte[1]);
+            entries.Add("folder/b.txt", new byte[1]);
+        });
+
+        try
+        {
+            var nodeMap = ArchiveNodeMapBuilder.BuildNodeMap(path);
+
+            Assert.True(nodeMap.TryGet("\\Folder\\b.txt", out var node));
+            Assert.Equal("\\Folder\\b.txt", node!.FilePath);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static string CreateZip(Action<Dictionary<string, byte[]>> configure)
     {
         var entries = new Dictionary<string, byte[]>();

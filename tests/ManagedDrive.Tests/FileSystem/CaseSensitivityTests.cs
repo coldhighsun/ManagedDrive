@@ -615,4 +615,47 @@ public sealed class CaseSensitivityTests : IDisposable
         },
         FileData = FileContent.FromSpan(content, FileNode.AlignToAllocationUnit((ulong)content.Length)),
     };
+
+    /// <summary>
+    /// A path created or renamed through another casing of its folder is stored with the folder's own.
+    /// </summary>
+    [Fact]
+    public void TryCreateAndRename_ParentGivenInOtherCasing_StoreTheParentsCasing()
+    {
+        using var map = new FileNodeMap();
+        map.Add("\\", Directory());
+        map.Add("\\Folder", Directory());
+
+        map.TryCreate("\\folder\\a.txt", new(), () => ulong.MaxValue);
+        map.TryCreate("\\FOLDER\\A.TXT:s", new(), () => ulong.MaxValue);
+        var moved = new FileNode();
+        map.Add("\\b.txt", moved);
+        map.Rename("\\b.txt", "\\fOlder\\b.txt", moved, replaceIfExists: false);
+
+        Assert.Equal(
+            ["\\", "\\Folder", "\\Folder\\a.txt", "\\Folder\\a.txt:s", "\\Folder\\b.txt"],
+            map.GetAllNodes().Select(n => n.Value.FilePath).Order(StringComparer.Ordinal));
+
+        static FileNode Directory() => new() { FileInfo = { FileAttributes = (uint)FileAttributes.Directory } };
+    }
+
+    /// <summary>
+    /// Orphaned paths of a case-sensitive load are attached to their folder, unless that is ambiguous.
+    /// </summary>
+    [Fact]
+    public void RepairParentCasing_OrphansInCaseSensitiveMap_AttachesOnlyUnambiguousOnes()
+    {
+        using var map = new FileNodeMap(caseSensitive: true);
+        foreach (var path in new[] { "\\", "\\Folder", "\\folder\\Sub", "\\FOLDER\\sub\\a.txt", "\\FOLDER\\sub\\A.TXT:s", "\\Two", "\\two", "\\TWO\\x" })
+        {
+            map.Add(path, new());
+        }
+
+        var repaired = map.RepairParentCasing();
+
+        Assert.Equal(3, repaired);
+        Assert.True(map.TryGet("\\Folder\\Sub\\a.txt", out _));
+        Assert.True(map.TryGet("\\Folder\\Sub\\a.txt:s", out _));
+        Assert.True(map.TryGet("\\TWO\\x", out _));
+    }
 }
