@@ -1433,7 +1433,13 @@ public static class CliCommandProcessor
             return 0;
         }
 
-        setOutcome(new(false, $"No disk is currently mounted at {driveLetter}.", null, 1));
+        setOutcome(new(
+            false,
+            saveError is null
+                ? $"No disk is currently mounted at {driveLetter}."
+                : $"{driveLetter} is still mounted because saving its image failed: {saveError}",
+            null,
+            1));
         return 1;
     }
 }

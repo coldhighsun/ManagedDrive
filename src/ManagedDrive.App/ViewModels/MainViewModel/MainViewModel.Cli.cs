@@ -946,8 +946,9 @@ public sealed partial class MainViewModel
     /// </param>
     /// <returns>
     /// <c>Unmounted</c> is <c>true</c> if a mounted disk was found and unmounted; <c>false</c> if
-    /// no disk is currently mounted at <paramref name="mountPoint"/>. <c>SaveError</c> is the
-    /// message of the failed final image save, or <c>null</c> if it succeeded.
+    /// no disk is currently mounted at <paramref name="mountPoint"/>, or if saving its image failed
+    /// and it was therefore left mounted. <c>SaveError</c> is the message of a failed image save
+    /// (before or during the unmount), or <c>null</c> if it succeeded.
     /// </returns>
     public async Task<(bool Unmounted, string? SaveError)> UnmountByMountPointAsync(string mountPoint, bool deleteImage = false)
     {
@@ -962,10 +963,14 @@ public sealed partial class MainViewModel
         var persistImagePath = vm.PersistImagePath;
         var sourceArchivePath = vm.Disk.Options.SourceArchivePath;
 
-        if (vm.IsCurrentTempDir)
+        // Not when the image is to be deleted anyway.
+        if (!deleteImage && await SaveBeforeUnmountAsync(vm, showOverlay: false) is { } error)
         {
-            await Task.Run(() => RestoreUserTemp());
+            ShowUnmountResult(mountPoint, error);
+            return (false, error.Message);
         }
+
+        await RestoreTempBeforeUnmountAsync(vm);
 
         var saveError = await UnmountDiskAsync(vm);
 

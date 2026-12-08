@@ -444,6 +444,9 @@
     <sys:String x:Key="Msg.ExitConfirmBody">All mounted RAM disks will be unmounted and any unimaged data will be lost.&#x0a;&#x0a;Exit anyway?</sys:String>
     <sys:String x:Key="Msg.MountFailed">Failed to mount disk:&#x0a;{0}</sys:String>
     <sys:String x:Key="Msg.SetPasswordFailed">Failed to set the password:&#x0a;{0}</sys:String>
+    <sys:String x:Key="Msg.UnmountSaveFailedTitle">Save Failed</sys:String>
+    <sys:String x:Key="Msg.UnmountSaveFailedBody">Saving the image of {0} failed:&#x0a;{1}&#x0a;&#x0a;Unmount anyway and lose the unsaved changes?</sys:String>
+    <sys:String x:Key="Msg.RemountSaveFailed">{0} was left unchanged and mounted because saving its image failed:&#x0a;{1}</sys:String>
     <sys:String x:Key="Msg.SaveImageFailed">Failed to save image:&#x0a;{0}</sys:String>
     <sys:String x:Key="Msg.ExportCancelledByUnmount">Export cancelled: {0} was unmounted while it was being exported.</sys:String>
     <sys:String x:Key="Msg.SaveSettingsFailed">The settings could not be saved. Your changes will be lost when the app restarts.</sys:String>

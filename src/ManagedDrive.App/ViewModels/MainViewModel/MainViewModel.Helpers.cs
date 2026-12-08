@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using static ManagedDrive.App.ViewModels.MainViewModelHelpers;
 
 namespace ManagedDrive.App.ViewModels;
@@ -112,13 +113,93 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>
+    /// Writes the disk's image while it is still mounted, before a user-initiated unmount or
+    /// remount (see <see cref="RamDisk.SaveBeforeUnmount"/>). The disk is locked against other
+    /// commands (<see cref="DiskViewModel.IsRemounting"/>) and stays locked on success, for the
+    /// unmount that follows; a failure unlocks it.
+    /// </summary>
+    /// <param name="vm">The view model of the disk about to be unmounted.</param>
+    /// <param name="showOverlay">
+    /// Whether to show save progress; not for CLI requests. Without a free overlay the save still
+    /// runs, just without progress.
+    /// </param>
+    /// <returns>The save failure, or <c>null</c> when the unmount may go ahead.</returns>
+    private async Task<Exception?> SaveBeforeUnmountAsync(DiskViewModel vm, bool showOverlay)
+    {
+        if (!vm.Disk.WillSaveOnDispose)
+        {
+            return null;
+        }
+
+        var progress = showOverlay && BusyOverlay.TryStart(Loc.Get("Busy.SavingImage"), totalBytes: vm.Disk.UsedBytes)
+            ? CreateOverlayProgress()
+            : null;
+        SetRemounting(vm, true);
+        try
+        {
+            await Task.Run(() => vm.Disk.SaveBeforeUnmount(progress));
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Saving {MountPoint} before unmounting it failed; it stays mounted.", vm.MountPoint);
+            SetRemounting(vm, false);
+            return ex;
+        }
+        finally
+        {
+            if (progress is not null)
+            {
+                progress.Complete();
+                BusyOverlay.Stop();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Locks or unlocks a disk against other commands.
+    /// </summary>
+    /// <param name="vm">The disk.</param>
+    /// <param name="remounting">Whether the disk is being unmounted or remounted.</param>
+    private static void SetRemounting(DiskViewModel vm, bool remounting)
+    {
+        vm.IsRemounting = remounting;
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>
+    /// Restores TEMP if it points into a disk about to be unmounted. A failure unlocks the disk,
+    /// which is still mounted, before it propagates.
+    /// </summary>
+    /// <param name="vm">The disk about to be unmounted.</param>
+    /// <returns>A task completing when TEMP no longer points into the disk.</returns>
+    private async Task RestoreTempBeforeUnmountAsync(DiskViewModel vm)
+    {
+        if (!vm.IsCurrentTempDir)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.Run(() => RestoreUserTemp());
+        }
+        catch
+        {
+            SetRemounting(vm, false);
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Disposes <paramref name="vm"/>, removes it from <see cref="Disks"/> and unmounts its disk,
     /// which performs the final save. The disk's own <c>SaveFailed</c> event is observed directly
     /// because disposing the view model detaches the UI subscribers before that save runs.
     /// </summary>
     /// <param name="vm">The view model of the disk to unmount.</param>
+    /// <param name="discardChanges">Whether the user chose to give up the unsaved changes.</param>
     /// <returns>The exception that made the final save fail, or <c>null</c> when it succeeded.</returns>
-    private async Task<Exception?> UnmountDiskAsync(DiskViewModel vm)
+    private async Task<Exception?> UnmountDiskAsync(DiskViewModel vm, bool discardChanges = false)
     {
         var mountPoint = vm.Disk.Options.MountPoint;
         var disk = vm.Disk;
@@ -134,7 +215,7 @@ public sealed partial class MainViewModel
 
             // The disk leaves Disks before its final save finishes; the pending entry keeps it
             // counted for path-in-use checks and lets shutdown wait for the save.
-            var unmountTask = Task.Run(() => _mountManager.Unmount(mountPoint));
+            var unmountTask = Task.Run(() => _mountManager.Unmount(mountPoint, discardChanges));
             pending = (disk, unmountTask);
             _pendingUnmounts.Add(pending.Value);
             Disks.Remove(vm);

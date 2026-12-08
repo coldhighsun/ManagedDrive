@@ -1125,6 +1125,51 @@ public sealed class RamDisk : IDisposable
     }
 
     /// <summary>
+    /// Writes the image while the disk is still mounted, if disposing it now would write it (see
+    /// <see cref="WillSaveOnDispose"/>). A user-initiated unmount or remount calls this first: the
+    /// save inside Dispose is best-effort and runs after the volume is gone, so a failure there
+    /// loses the content, whereas a failure here leaves the disk mounted.
+    /// </summary>
+    /// <param name="progress">Optional progress reporter, updated with a fraction in [0, 1].</param>
+    /// <exception cref="ObjectDisposedException">Thrown when the disk has been disposed.</exception>
+    public void SaveBeforeUnmount(IProgress<double>? progress = null)
+    {
+        lock (_autoSaveLock)
+        {
+            ThrowIfDisposed();
+
+            // An untouched disk has nothing to lose, so it can always be unmounted.
+            if (!_fs.IsDirty && IsImageUnseen())
+            {
+                _skipFinalSave = true;
+            }
+
+            if (!WillSaveOnDispose)
+            {
+                return;
+            }
+
+            // Runs while the user may be working in the app, so it leaves cores free for the UI.
+            using var interactive = SaveParallelism.BeginInteractive();
+            SaveToImageCore(progress, CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// Makes disposing this disk skip its final save, for a user who chose to give up the unsaved
+    /// changes: the retry could otherwise succeed and overwrite the image they meant to keep.
+    /// </summary>
+    internal void DiscardUnsavedChanges()
+    {
+        lock (_autoSaveLock)
+        {
+            _autoSaveTimer?.Dispose();
+            _autoSaveTimer = null;
+            _skipFinalSave = true;
+        }
+    }
+
+    /// <summary>
     /// The actual save logic behind <see cref="SaveToImage"/>, factored out so <see cref="Dispose(IProgress{double}?)"/>
     /// can perform its own final save without going through <see cref="SaveToImage"/>'s disposed
     /// check — by the time Dispose reaches its final save, <see cref="_disposed"/> has already
