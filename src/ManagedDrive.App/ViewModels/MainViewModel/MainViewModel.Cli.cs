@@ -139,7 +139,7 @@ public sealed partial class MainViewModel
         string volumeLabel;
         try
         {
-            ArchiveNodeMapBuilder.PeekArchive(archivePath, out capacityBytes, out volumeLabel);
+            (capacityBytes, volumeLabel) = await PeekArchiveAsync(archivePath);
         }
         catch (InvalidDataException)
         {
@@ -795,36 +795,52 @@ public sealed partial class MainViewModel
     /// a file; or <c>(false, string.Empty, null)</c> if no disk is currently mounted at
     /// <paramref name="mountPoint"/>.
     /// </returns>
-    public Task<(bool Success, string Message, IReadOnlyList<CliFileEntry>? Entries)> ListFilesByMountPointAsync(string mountPoint, string? path)
+    public async Task<(bool Success, string Message, IReadOnlyList<CliFileEntry>? Entries)> ListFilesByMountPointAsync(string mountPoint, string? path)
     {
         _logger.LogInformation("CLI ls requested for {MountPoint}, path {Path}.", mountPoint, path);
 
         var vm = FindDisk(mountPoint);
         if (vm == null)
         {
-            return Task.FromResult<(bool, string, IReadOnlyList<CliFileEntry>?)>((false, string.Empty, null));
+            return (false, string.Empty, null);
         }
 
+        var disk = vm.Disk;
         var normalizedPath = NormalizeListPath(path);
-        var nodes = vm.Disk.GetAllNodes();
+
+        // Off the UI thread: both the copy of the node map and the scan grow with the disk.
+        var entries = await Task.Run(() => ListDirectory(disk, normalizedPath));
+
+        return entries == null
+            ? (false, Loc.Format("Msg.CliPathNotFound", normalizedPath), null)
+            : (true, string.Empty, entries);
+    }
+
+    /// <summary>
+    /// Collects the immediate children of one directory of a disk.
+    /// </summary>
+    /// <param name="disk">The disk to list.</param>
+    /// <param name="normalizedPath">The directory, as returned by <see cref="NormalizeListPath"/>.</param>
+    /// <returns>The entries, or <c>null</c> if the path is not a directory of the disk.</returns>
+    private static IReadOnlyList<CliFileEntry>? ListDirectory(RamDisk disk, string normalizedPath)
+    {
+        var nodes = disk.GetAllNodes();
 
         // Paths are compared the way the disk compares names, so \A and \a stay apart when it is
         // case-sensitive.
-        var comparison = vm.Disk.Options.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var comparison = disk.Options.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
         if (normalizedPath != "\\" && !nodes.Any(n =>
             string.Equals(n.Key, normalizedPath, comparison) && n.Value.IsDirectory))
         {
-            return Task.FromResult<(bool, string, IReadOnlyList<CliFileEntry>?)>((false, Loc.Format("Msg.CliPathNotFound", normalizedPath), null));
+            return null;
         }
 
-        var entries = nodes
+        return nodes
             .Where(n => n.Key != "\\" && !n.Value.IsStream &&
                 string.Equals(GetParentPath(n.Key), normalizedPath, comparison))
             .Select(n => new CliFileEntry(n.Value.LeafName, n.Value.IsDirectory, n.Value.FileInfo.FileSize))
             .ToList();
-
-        return Task.FromResult<(bool, string, IReadOnlyList<CliFileEntry>?)>((true, string.Empty, entries));
     }
 
     /// <summary>

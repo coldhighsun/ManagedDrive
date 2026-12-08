@@ -645,9 +645,25 @@ public sealed partial class MainViewModel
 
         ulong totalBytes;
         string suggestedLabel;
+
+        // Reading an archive's entry list can take seconds, so it runs off the UI thread, with the
+        // overlay up so a second import cannot start meanwhile.
+        if (!TryStartBusyOverlay(Loc.Get("Busy.ImportingArchive"), indeterminate: true))
+        {
+            return;
+        }
+
         try
         {
-            ArchiveNodeMapBuilder.PeekArchive(archivePath, out totalBytes, out suggestedLabel);
+            // Inner block so the overlay is down before a warning is shown.
+            try
+            {
+                (totalBytes, suggestedLabel) = await PeekArchiveAsync(archivePath);
+            }
+            finally
+            {
+                BusyOverlay.Stop();
+            }
         }
         catch (InvalidDataException)
         {
