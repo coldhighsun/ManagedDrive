@@ -214,7 +214,7 @@ WinFsp 把磁碟機代號掛載在**目前登入工作階段（logon session）*
 - 安裝程式版本（`ManagedDrive-Setup-*.exe`）會自動註冊/移除該服務，不需要手動操作。
 - 可攜式 ZIP：需自行在解壓縮的資料夾下開啟系統管理員終端機，手動執行：
   ```
-  sc create ManagedDriveHelper binPath= "%cd%\ManagedDriveHelper.exe" start= auto
+  sc create ManagedDriveHelper binPath= "\"%cd%\ManagedDriveHelper.exe\"" start= auto
   sc start ManagedDriveHelper
   ```
   之後可用 `sc stop ManagedDriveHelper` 再 `sc delete ManagedDriveHelper` 移除。這完全是選用的——不做這一步，ManagedDrive 照常掛載和使用，只是失敗模式 1 得不到解決。

@@ -212,7 +212,7 @@ WinFsp 把盘符挂载在**当前登录会话（logon session）**的设备命�
 - 安装包版本（`ManagedDrive-Setup-*.exe`）会自动注册/移除该服务，无需手动操作。
 - 便携式 ZIP：需自己在解压目录下打开管理员终端手动执行：
   ```
-  sc create ManagedDriveHelper binPath= "%cd%\ManagedDriveHelper.exe" start= auto
+  sc create ManagedDriveHelper binPath= "\"%cd%\ManagedDriveHelper.exe\"" start= auto
   sc start ManagedDriveHelper
   ```
   之后可用 `sc stop ManagedDriveHelper` 再 `sc delete ManagedDriveHelper` 移除。完全是可选的——不做这一步 ManagedDrive 照常挂载和使用，只是失败模式 1 得不到解决。
