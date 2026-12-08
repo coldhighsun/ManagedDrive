@@ -13,6 +13,11 @@ namespace ManagedDrive.Core.FileSystem;
 /// </summary>
 public sealed class MemoryFileSystem : FileSystemBase
 {
+    /// <summary>
+    /// NTSTATUS STATUS_FILE_DELETED, which <see cref="FileSystemBase"/> does not define.
+    /// </summary>
+    internal const int StatusFileDeleted = unchecked((int)0xC0000123);
+
     private const uint InvalidFileAttributes = FileNode.InvalidFileAttributes;
 
     /// <summary>
@@ -844,7 +849,7 @@ public sealed class MemoryFileSystem : FileSystemBase
     /// then resets its content to zero length.
     /// </summary>
     /// <returns>
-    /// STATUS_SUCCESS or STATUS_DISK_FULL.
+    /// STATUS_SUCCESS, STATUS_DISK_FULL, or STATUS_FILE_DELETED.
     /// </returns>
     public override int Overwrite(
         object fileNode,
@@ -875,10 +880,10 @@ public sealed class MemoryFileSystem : FileSystemBase
         // TryUpdateAllocationSizeWithinCapacity), so two concurrent extending writes on different
         // nodes can't both pass a stale capacity check and together push the real total past
         // _maxCapacity.
-        if (!NodeMap.TryUpdateAllocationSizeWithinCapacity(node, aligned, MaxCapacityProvider))
+        if (!NodeMap.TryUpdateAllocationSizeWithinCapacity(node, aligned, MaxCapacityProvider, out var detached))
         {
             fileInfo = node.FileInfo;
-            return STATUS_DISK_FULL;
+            return detached ? StatusFileDeleted : STATUS_DISK_FULL;
         }
 
         node.FileInfo.FileAttributes = node.WithReparseBit(
@@ -1350,6 +1355,7 @@ public sealed class MemoryFileSystem : FileSystemBase
 
         var writeEnd = writeOffset + length;
         var originalFileSize = node.FileInfo.FileSize;
+        var originalAllocationSize = node.FileInfo.AllocationSize;
 
         if (writeEnd > originalFileSize)
         {
@@ -1363,14 +1369,15 @@ public sealed class MemoryFileSystem : FileSystemBase
         if (length > 0 && node.FileData != null)
         {
             // Growth above only reserves sparse space; this is where memory is actually
-            // allocated, so it's where the low-memory guard is charged. On denial, undo the size
-            // extension so the failed write leaves the file's visible size as it was (the grown
-            // allocation stays, but is sparse and costs nothing).
+            // allocated, so it's where the low-memory guard is charged. On denial, undo the
+            // extension: the failed write must neither change the file's size nor keep the disk
+            // capacity the growth reserved.
             if (!node.FileData.TryWriteFrom(buffer, writeOffset, length, _memoryBudget))
             {
-                if (node.FileInfo.FileSize != originalFileSize)
+                if (node.FileInfo.FileSize != originalFileSize || node.FileInfo.AllocationSize > originalAllocationSize)
                 {
                     node.FileInfo.FileSize = originalFileSize;
+                    ReleaseGrowth(node, originalAllocationSize);
                     MarkMetadataDirty();
                 }
 
@@ -1713,13 +1720,37 @@ public sealed class MemoryFileSystem : FileSystemBase
     }
 
     /// <summary>
+    /// Takes back the allocation a refused write added.
+    /// </summary>
+    /// <param name="node">The file that grew.</param>
+    /// <param name="previousAllocationSize">Its allocation before the write.</param>
+    private void ReleaseGrowth(FileNode node, ulong previousAllocationSize)
+    {
+        if (node.FileInfo.AllocationSize <= previousAllocationSize)
+        {
+            return;
+        }
+
+        if (previousAllocationSize == 0)
+        {
+            node.FileData = null;
+        }
+        else
+        {
+            node.FileData?.Resize(previousAllocationSize);
+        }
+
+        NodeMap.UpdateAllocationSize(node, previousAllocationSize);
+    }
+
+    /// <summary>
     /// Core implementation for both file-size and allocation-size changes.
     /// When <paramref name="setAllocationSize"/> is <c>true</c>, resizes the backing buffer and
     /// clamps FileSize. When <c>false</c>, extends/truncates FileSize and grows allocation
     /// if needed.
     /// </summary>
     /// <returns>
-    /// STATUS_SUCCESS, STATUS_DISK_FULL, or STATUS_INSUFFICIENT_RESOURCES.
+    /// STATUS_SUCCESS, STATUS_DISK_FULL, STATUS_FILE_DELETED, or STATUS_INSUFFICIENT_RESOURCES.
     /// </returns>
     private int SetFileSizeCore(FileNode node, ulong newSize, bool setAllocationSize)
     {
@@ -1747,8 +1778,15 @@ public sealed class MemoryFileSystem : FileSystemBase
             // TryUpdateAllocationSizeWithinCapacity), so two concurrent extending writes on
             // different nodes can't both pass a stale capacity check and together push the real
             // total past _maxCapacity.
-            if (!NodeMap.TryUpdateAllocationSizeWithinCapacity(node, aligned, MaxCapacityProvider))
+            if (!NodeMap.TryUpdateAllocationSizeWithinCapacity(node, aligned, MaxCapacityProvider, out var detached))
             {
+                // A handle on a file that is gone (format, restore, replaced by a rename) may not
+                // grow it, which says nothing about how full the disk is.
+                if (detached)
+                {
+                    return StatusFileDeleted;
+                }
+
                 RaiseWriteRejected(WriteRejectionReason.DiskFull);
                 return STATUS_DISK_FULL;
             }

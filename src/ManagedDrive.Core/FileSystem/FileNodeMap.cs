@@ -1593,8 +1593,24 @@ public sealed class FileNodeMap : IDisposable
     /// <see cref="TryRunIfTotalAllocatedWithin"/>) is honored instead of a stale one.
     /// </param>
     /// <returns><c>true</c> if applied; <c>false</c> if it would have exceeded capacity (nothing changed).</returns>
-    public bool TryUpdateAllocationSizeWithinCapacity(FileNode node, ulong newAllocationSize, Func<ulong> maxCapacityProvider)
+    public bool TryUpdateAllocationSizeWithinCapacity(FileNode node, ulong newAllocationSize, Func<ulong> maxCapacityProvider) =>
+        TryUpdateAllocationSizeWithinCapacity(node, newAllocationSize, maxCapacityProvider, out _);
+
+    /// <summary>
+    /// <see cref="TryUpdateAllocationSizeWithinCapacity(FileNode, ulong, Func{ulong})"/> that also
+    /// says why growth was refused, decided under the same lock as the refusal itself: a rename
+    /// detaches a node for a moment, so reading <see cref="FileNode.IsDetached"/> afterwards could
+    /// give another answer.
+    /// </summary>
+    /// <param name="node">The node whose allocation size is changing.</param>
+    /// <param name="newAllocationSize">The new allocation size, in bytes.</param>
+    /// <param name="maxCapacityProvider">Returns the volume's current capacity ceiling, in bytes.</param>
+    /// <param name="refusedAsDetached">Whether the growth was refused because the node is detached.</param>
+    /// <returns><c>true</c> if applied; otherwise <c>false</c> (nothing changed).</returns>
+    public bool TryUpdateAllocationSizeWithinCapacity(
+        FileNode node, ulong newAllocationSize, Func<ulong> maxCapacityProvider, out bool refusedAsDetached)
     {
+        refusedAsDetached = false;
         if (newAllocationSize > maxCapacityProvider())
         {
             // Can never fit. Also keeps a size of 2^63 or more away from the signed delta below,
@@ -1616,6 +1632,7 @@ public sealed class FileNodeMap : IDisposable
                 // open again — refuse it.
                 if (delta > 0)
                 {
+                    refusedAsDetached = true;
                     return false;
                 }
 
