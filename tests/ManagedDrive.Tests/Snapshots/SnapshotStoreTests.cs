@@ -290,4 +290,44 @@ public sealed class SnapshotStoreTests : IDisposable
         Assert.NotEqual(foreign, rewritten);
         Assert.Equal(rewritten, File.ReadAllBytes(path));
     }
+
+    /// <summary>
+    /// The write buffer grows with the content and still splits it at the chunk size.
+    /// </summary>
+    /// <param name="length">Plaintext length.</param>
+    [Theory]
+    [InlineData(10)]
+    [InlineData(200_000)]
+    [InlineData(1_000_000)]
+    public void ChunkedWriteStream_GrowingBuffer_RoundTripsAndAuthenticatesTheEnd(int length)
+    {
+        const int ChunkSize = 300_000;
+        var data = new byte[length];
+        new Random(1).NextBytes(data);
+        var key = DiskImageSerializer.GenerateCek();
+        var baseNonce = new byte[12];
+        var output = new MemoryStream();
+        using (var writer = new ChunkedGcm.WriteStream(output, key, baseNonce, ChunkSize))
+        {
+            for (var offset = 0; offset < length; offset += 70_001)
+            {
+                writer.Write(data.AsSpan(offset, Math.Min(70_001, length - offset)));
+            }
+
+            writer.Complete();
+        }
+
+        output.Position = 0;
+        var read = new byte[length];
+        using (var reader = new ChunkedGcm.ReadStream(output, key, baseNonce))
+        {
+            reader.ReadExactly(read);
+        }
+
+        Assert.Equal(data, read);
+        output.Position = 0;
+        Assert.True(ChunkedGcm.EndsUnderKey(output, key, baseNonce));
+        output.Position = 0;
+        Assert.False(ChunkedGcm.EndsUnderKey(output, DiskImageSerializer.GenerateCek(), baseNonce));
+    }
 }
