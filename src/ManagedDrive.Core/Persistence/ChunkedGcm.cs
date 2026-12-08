@@ -26,6 +26,11 @@ internal static class ChunkedGcm
     private const int DefaultChunkSize = 64 * 1024 * 1024;
 
     /// <summary>
+    /// The size a <see cref="WriteStream"/> buffer starts at.
+    /// </summary>
+    private const int InitialBufferSize = 64 * 1024;
+
+    /// <summary>
     /// Backing store for <see cref="TestChunkSizeOverride"/>. An <see cref="AsyncLocal{T}"/>
     /// rather than a plain static field so that tests running concurrently (different test
     /// classes/collections, or parallel test execution) each see only their own override instead
@@ -141,7 +146,11 @@ internal static class ChunkedGcm
         // One cipher instance for the whole stream rather than one per chunk, so the key
         // schedule is computed once.
         private readonly AesGcm _aesGcm = new(key, TagSize);
-        private readonly byte[] _buffer = new byte[chunkSize];
+        /// <summary>
+        /// Plaintext of the chunk being filled. Starts small and grows up to the chunk size, since
+        /// most streams (snapshot blobs of small files) never come near it.
+        /// </summary>
+        private byte[] _buffer = new byte[Math.Min(chunkSize, InitialBufferSize)];
         private int _bufferLength;
         private int _chunkIndex;
         private bool _completed;
@@ -165,12 +174,13 @@ internal static class ChunkedGcm
         {
             while (!buffer.IsEmpty)
             {
-                var toCopy = Math.Min(buffer.Length, _buffer.Length - _bufferLength);
+                var toCopy = Math.Min(buffer.Length, chunkSize - _bufferLength);
+                EnsureBuffer(_bufferLength + toCopy);
                 buffer[..toCopy].CopyTo(_buffer.AsSpan(_bufferLength));
                 _bufferLength += toCopy;
                 buffer = buffer[toCopy..];
 
-                if (_bufferLength == _buffer.Length)
+                if (_bufferLength == chunkSize)
                 {
                     FlushChunk();
                 }
@@ -215,6 +225,24 @@ internal static class ChunkedGcm
             }
 
             base.Dispose(disposing);
+        }
+
+        /// <summary>
+        /// Grows the buffer to hold at least <paramref name="length"/> bytes, scrubbing the
+        /// plaintext left in the one it replaces.
+        /// </summary>
+        /// <param name="length">Bytes needed, at most the chunk size.</param>
+        private void EnsureBuffer(int length)
+        {
+            if (length <= _buffer.Length)
+            {
+                return;
+            }
+
+            var grown = new byte[(int)Math.Min(chunkSize, Math.Max(length, _buffer.Length * 2L))];
+            _buffer.AsSpan(0, _bufferLength).CopyTo(grown);
+            SecureZero.All(_buffer);
+            _buffer = grown;
         }
 
         private void FlushChunk()
