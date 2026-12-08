@@ -1007,6 +1007,27 @@ public sealed class FileNodeMap : IDisposable
     }
 
     /// <summary>
+    /// Removes every alternate data stream of <paramref name="owner"/>, provided it is still the
+    /// node stored at its path: a handle whose node was swapped out must not strip another file.
+    /// </summary>
+    /// <param name="owner">The file whose content is being replaced.</param>
+    public void RemoveStreams(FileNode owner)
+    {
+        _syncRoot.EnterWriteLock();
+        try
+        {
+            if (_map.TryGetValue(owner.FilePath, out var current) && ReferenceEquals(current, owner))
+            {
+                RemoveStreamsCore(owner.FilePath);
+            }
+        }
+        finally
+        {
+            _syncRoot.ExitWriteLock();
+        }
+    }
+
+    /// <summary>
     /// Re-keys every alternate data stream of <paramref name="oldPath"/> so it belongs to
     /// <paramref name="newPath"/> instead. Caller must hold the write lock.
     /// </summary>
