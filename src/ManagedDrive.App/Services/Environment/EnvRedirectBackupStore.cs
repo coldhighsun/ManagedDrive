@@ -30,6 +30,23 @@ public sealed class EnvRedirectBackupStore
     private readonly Lock _ioLock = new();
 
     /// <summary>
+    /// How often a read is attempted while another program holds the file.
+    /// </summary>
+    private const int ReadAttempts = 3;
+
+    /// <summary>
+    /// The pause between two read attempts.
+    /// </summary>
+    private static readonly TimeSpan ReadRetryDelay = TimeSpan.FromMilliseconds(50);
+
+    /// <summary>
+    /// The backup file belonging to a settings directory.
+    /// </summary>
+    /// <param name="settingsDirectory">The directory holding <c>settings.json</c>.</param>
+    /// <returns>The full path of the backup file.</returns>
+    public static string PathIn(string settingsDirectory) => Path.Combine(settingsDirectory, "env-redirects.json");
+
+    /// <summary>
     /// Initializes the store against a file path, creating its directory if needed.
     /// </summary>
     /// <param name="path">Full path of the backup file.</param>
@@ -43,34 +60,45 @@ public sealed class EnvRedirectBackupStore
     /// Reads the stored backups. A missing file means there are none; an unparseable one is copied
     /// aside (so it can be inspected) and treated as empty.
     /// </summary>
-    /// <returns>The backups, empty when there are none or the file cannot be read.</returns>
-    public IReadOnlyList<EnvRedirectBackup> Read()
+    /// <returns>
+    /// The backups, empty when there are none; <c>null</c> when the file exists but cannot be read,
+    /// in which case the caller must not write, or it would discard what the file holds.
+    /// </returns>
+    public IReadOnlyList<EnvRedirectBackup>? Read()
     {
         lock (_ioLock)
         {
-            try
+            for (var attempt = 1; ; attempt++)
             {
-                if (!File.Exists(_path))
-                {
-                    return [];
-                }
-
-                var json = File.ReadAllText(_path);
                 try
                 {
-                    return JsonSerializer.Deserialize<List<EnvRedirectBackup>>(json, JsonOptions)?.OfType<EnvRedirectBackup>().ToList() ?? [];
+                    if (!File.Exists(_path))
+                    {
+                        return [];
+                    }
+
+                    var json = File.ReadAllText(_path);
+                    try
+                    {
+                        return JsonSerializer.Deserialize<List<EnvRedirectBackup>>(json, JsonOptions)?.OfType<EnvRedirectBackup>().ToList() ?? [];
+                    }
+                    catch (JsonException ex)
+                    {
+                        Logger.LogWarning(ex, "The environment redirection backup file is unreadable; moving it aside and starting empty.");
+                        File.Move(_path, $"{_path}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}", overwrite: true);
+                        return [];
+                    }
                 }
-                catch (JsonException ex)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    Logger.LogWarning(ex, "The environment redirection backup file is unreadable; moving it aside and starting empty.");
-                    File.Move(_path, $"{_path}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}", overwrite: true);
-                    return [];
+                    if (attempt >= ReadAttempts)
+                    {
+                        Logger.LogWarning(ex, "Could not read the environment redirection backup file.");
+                        return null;
+                    }
+
+                    Thread.Sleep(ReadRetryDelay);
                 }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Logger.LogWarning(ex, "Could not read the environment redirection backup file.");
-                return [];
             }
         }
     }

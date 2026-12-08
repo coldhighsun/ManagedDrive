@@ -77,7 +77,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _mountManager = mountManager;
         _settingsStore = settingsStore;
         _logger = logger;
-        var backupStore = new EnvRedirectBackupStore(Path.Combine(settingsStore.DirectoryPath, "env-redirects.json"));
+        var backupStore = new EnvRedirectBackupStore(EnvRedirectBackupStore.PathIn(settingsStore.DirectoryPath));
         _envRedirector = new(new RegistryUserEnvironment(), backupStore.Read, backupStore.Write);
         _envRestore = new(_envRedirector, RestoreRecordedTemp, IsTempOnKnownDisk);
         _diskRestore = new(_envRedirector, id => Loc.Get($"Preset.{id}.Name"), logger);

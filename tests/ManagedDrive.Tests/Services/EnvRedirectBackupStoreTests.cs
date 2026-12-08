@@ -25,7 +25,7 @@ public sealed class EnvRedirectBackupStoreTests : IDisposable
     [Fact]
     public void Read_MissingFile_ReturnsEmpty()
     {
-        Assert.Empty(new EnvRedirectBackupStore(FilePath).Read());
+        Assert.Empty(new EnvRedirectBackupStore(FilePath).Read()!);
     }
 
     [Fact]
@@ -53,7 +53,7 @@ public sealed class EnvRedirectBackupStoreTests : IDisposable
 
         store.Write([]);
 
-        Assert.Empty(store.Read());
+        Assert.Empty(store.Read()!);
     }
 
     [Fact]
@@ -64,10 +64,10 @@ public sealed class EnvRedirectBackupStoreTests : IDisposable
 
         var loaded = store.Read();
 
-        Assert.Empty(loaded);
+        Assert.Empty(loaded!);
         Assert.Single(Directory.GetFiles(_dir, "env-redirects.json.corrupt-*"));
         Assert.False(File.Exists(FilePath));
-        Assert.Empty(store.Read());
+        Assert.Empty(store.Read()!);
         Assert.Single(Directory.GetFiles(_dir, "env-redirects.json.corrupt-*"));
     }
 
@@ -78,7 +78,24 @@ public sealed class EnvRedirectBackupStoreTests : IDisposable
 
         var loaded = new EnvRedirectBackupStore(FilePath).Read();
 
-        Assert.Equal("A", Assert.Single(loaded).Variable);
+        Assert.Equal("A", Assert.Single(loaded!).Variable);
+    }
+
+    /// <summary>
+    /// A file held by another program is reported as unreadable, not as empty.
+    /// </summary>
+    [Fact]
+    public void Read_FileLockedByAnotherProgram_ReturnsNull()
+    {
+        var store = new EnvRedirectBackupStore(FilePath);
+        store.Write([new() { Variable = "A" }]);
+
+        using (new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Null(store.Read());
+        }
+
+        Assert.Single(store.Read()!);
     }
 }
 

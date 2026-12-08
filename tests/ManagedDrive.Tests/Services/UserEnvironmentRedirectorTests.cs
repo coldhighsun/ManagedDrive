@@ -459,4 +459,22 @@ public sealed class UserEnvironmentRedirectorTests : IDisposable
 
         Assert.Equal("original", _env.Values["MY_CACHE"].Text);
     }
+
+    /// <summary>
+    /// Unreadable backups are left alone: nothing is redirected and nothing is written over them.
+    /// </summary>
+    [Fact]
+    public void ApplyDiskEffects_BackupsUnreadable_WritesNothing()
+    {
+        var mount = Path.Combine(_root, "disk");
+        Directory.CreateDirectory(mount);
+        var written = false;
+        var redirector = new UserEnvironmentRedirector(_env, () => null, _ => written = true);
+
+        var result = redirector.ApplyDiskEffects(DiskAt(mount, "NPM_CONFIG_CACHE", "npm"));
+
+        Assert.Equal(["NPM_CONFIG_CACHE"], result.Failed);
+        Assert.Null(_env.Read("NPM_CONFIG_CACHE"));
+        Assert.False(written);
+    }
 }
