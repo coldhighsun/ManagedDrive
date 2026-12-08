@@ -129,7 +129,7 @@ public static class SnapshotExtractor
             }
 
             var hostPath = FullPath(Path.Combine(hostDirectory, child.LeafName));
-            if (!hostPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            if (!IsInside(root, hostPath))
             {
                 throw new IOException($"'{child.FilePath}' would be written outside the output directory.");
             }
@@ -144,6 +144,18 @@ public static class SnapshotExtractor
                 files.Add((hostPath, child));
             }
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="hostPath"/> lies below <paramref name="root"/>.
+    /// </summary>
+    /// <param name="root">A full path; only a drive or share root ends in a separator.</param>
+    /// <param name="hostPath">A full path.</param>
+    /// <returns><see langword="true"/> when the path is inside the root.</returns>
+    internal static bool IsInside(string root, string hostPath)
+    {
+        var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+        return hostPath.Length > prefix.Length && hostPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

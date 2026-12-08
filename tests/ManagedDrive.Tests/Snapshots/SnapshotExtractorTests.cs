@@ -337,4 +337,23 @@ public sealed class SnapshotExtractorTests : IDisposable
         Assert.Equal(2, result.Files);
         Assert.Equal("upper"u8.ToArray(), File.ReadAllBytes(Path.Combine(output, "A.txt")));
     }
+
+    /// <summary>
+    /// A drive root already ends in a separator and must still contain what is below it.
+    /// </summary>
+    /// <param name="root">The output root.</param>
+    /// <param name="path">The path to test.</param>
+    /// <param name="expected">Whether it is inside.</param>
+    [Theory]
+    [InlineData(@"D:\", @"D:\a.txt", true)]
+    [InlineData(@"D:\out", @"D:\out\a.txt", true)]
+    [InlineData(@"D:\out", @"D:\outside\a.txt", false)]
+    [InlineData(@"D:\", @"E:\a.txt", false)]
+    [InlineData(@"D:\", @"D:\", false)]
+    public void IsInside_RootWithOrWithoutSeparator_ComparesWholeSegments(string root, string path, bool expected)
+    {
+        var result = SnapshotExtractor.IsInside(root, path);
+
+        Assert.Equal(expected, result);
+    }
 }
