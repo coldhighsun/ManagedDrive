@@ -117,6 +117,11 @@ public sealed class UserEnvironmentRedirector(
     private readonly Lock _gate = new();
 
     /// <summary>
+    /// Set once the app is exiting; no variable is redirected afterwards. Guarded by <see cref="_gate"/>.
+    /// </summary>
+    private bool _closed;
+
+    /// <summary>
     /// Creates the disk's folders and points its environment variables into it.
     /// </summary>
     /// <param name="options">The mounted disk's options.</param>
@@ -167,7 +172,7 @@ public sealed class UserEnvironmentRedirector(
             var changed = false;
             foreach (var redirect in options.EnvRedirects ?? [])
             {
-                if (isCurrent is not null && !isCurrent())
+                if (_closed || (isCurrent is not null && !isCurrent()))
                 {
                     break;
                 }
@@ -299,6 +304,21 @@ public sealed class UserEnvironmentRedirector(
     /// </param>
     /// <returns>The number of variables restored.</returns>
     public int RestoreAll(bool broadcast = true) => RestoreWhere(_ => true, broadcast);
+
+    /// <summary>
+    /// <see cref="RestoreAll"/> for the way out: afterwards nothing is redirected again, so an apply
+    /// still queued for a disk cannot point a variable back at a drive that is about to go away.
+    /// </summary>
+    /// <param name="broadcast">Whether to announce the change to running programs.</param>
+    /// <returns>The number of variables restored.</returns>
+    public int RestoreAllAndClose(bool broadcast = true)
+    {
+        lock (_gate)
+        {
+            _closed = true;
+            return RestoreAll(broadcast);
+        }
+    }
 
     /// <summary>
     /// Puts back the variables whose disk is no longer mounted, e.g. after a crash.

@@ -656,7 +656,7 @@ public sealed partial class MainViewModel
     /// <param name="broadcast">
     /// Whether to announce the change to running programs; <c>false</c> when the session is ending.
     /// </param>
-    public void RestoreAllEnvRedirects(bool broadcast = true) => _envRedirector.RestoreAll(broadcast);
+    public void RestoreAllEnvRedirects(bool broadcast = true) => _envRedirector.RestoreAllAndClose(broadcast);
 
     /// <summary>
     /// Puts back the environment variables that point into a disk that is not mounted — what a
