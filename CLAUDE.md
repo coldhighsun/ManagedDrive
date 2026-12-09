@@ -146,4 +146,4 @@ Local installer test: publish App/Cli/Service (no single-file flag) into `instal
 
 ### Benchmarks
 
-`dotnet run --project benchmarks/ManagedDrive.Benchmarks -c Release` — three classes: `SequentialReadWriteBenchmarks`, `RandomAccessBenchmarks`, `ConcurrentAccessBenchmarks`. Pass `--filter '*ClassName*'` to run non-interactively.
+`dotnet run --project benchmarks/ManagedDrive.Benchmarks -c Release` — five classes: `SequentialReadWriteBenchmarks`, `RandomAccessBenchmarks`, `ConcurrentAccessBenchmarks`, `AppendWriteBenchmarks`, `SameFileReadBenchmarks` (shared-file against separate-file parallel reads). Pass `--filter '*ClassName*'` to run non-interactively.
