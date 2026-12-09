@@ -21,12 +21,18 @@ namespace ManagedDrive.Core.FileSystem;
 /// meeting both goals above, since <see cref="ChunkSize"/>-sized arrays stay in gen0.
 /// </para>
 /// <para>
-/// WinFsp serializes <see cref="ReadTo"/>/<see cref="WriteFrom"/>/<see cref="Resize"/> per file
-/// across driver callbacks, but the periodic image save (<c>DiskImageSerializer</c>) and archive
-/// export read a node's content from a background thread while that same file may still be open
-/// for writes. <see cref="_lock"/> guards every method that touches <see cref="_chunks"/> so a
-/// save can't observe a chunk list mid-resize (torn read, or an index that's gone stale between
-/// the length check and the chunk access).
+/// Reads of one file can arrive on several driver threads at once, and the periodic image save
+/// (<c>DiskImageSerializer</c>) and archive export read a node's content from a background thread
+/// while that same file may still be open for writes. Everything that changes the chunk list or a
+/// chunk's bytes therefore runs under <see cref="EnterExclusive"/>, so no reader observes a chunk
+/// list mid-resize or a half-applied write.
+/// </para>
+/// <para>
+/// <see cref="ReadTo"/> does not copy under <see cref="_lock"/>: it only registers itself under
+/// the lock (<see cref="EnterRead"/>) and copies outside it, so reads of one file run in parallel.
+/// <see cref="EnterExclusive"/> waits for those registered reads to finish. Members that only
+/// inspect the content just take <see cref="_lock"/>, which keeps mutations out but not
+/// <see cref="ReadTo"/>.
 /// </para>
 /// </summary>
 public sealed class FileContent
@@ -61,10 +67,24 @@ public sealed class FileContent
     private readonly List<byte[]?> _chunks = [];
 
     /// <summary>
-    /// Guards all access to <see cref="_chunks"/> and <see cref="_length"/>, since a background
-    /// save/export can read this content concurrently with a WinFsp write/resize callback.
+    /// Guards <see cref="_chunks"/> and <see cref="_length"/>. A mutation must enter it through
+    /// <see cref="EnterExclusive"/>, never directly. Holding it does not exclude
+    /// <see cref="ReadTo"/>, which reads both outside the lock as a registered read.
     /// </summary>
     private readonly Lock _lock = new();
+
+    /// <summary>
+    /// Number of reads currently copying outside <see cref="_lock"/>. Raised only while holding
+    /// the lock and lowered without it.
+    /// </summary>
+    private int _activeReaders;
+
+    /// <summary>
+    /// Test hook: called by <see cref="ReadTo"/> once its read is registered and before it copies,
+    /// so a test can hold a real read in progress. Static so it adds nothing to each file's size;
+    /// <c>null</c> outside tests.
+    /// </summary>
+    internal static Action<FileContent>? ReadRegistered;
 
     private long _length;
 
@@ -139,7 +159,7 @@ public sealed class FileContent
     /// <param name="alignedLength">The new logical length in bytes.</param>
     public void Resize(ulong alignedLength)
     {
-        lock (_lock)
+        using (EnterExclusive())
         {
             ResizeCore(alignedLength);
         }
@@ -153,7 +173,7 @@ public sealed class FileContent
     /// <returns><c>false</c> if <paramref name="budget"/> refused the allocation.</returns>
     internal bool TryResize(ulong alignedLength, MemoryHeadroomBudget budget)
     {
-        lock (_lock)
+        using (EnterExclusive())
         {
             if (budget.WouldExceed((ulong)ResizeCostCore(alignedLength)))
             {
@@ -176,7 +196,7 @@ public sealed class FileContent
     /// <param name="count">Number of bytes to discard.</param>
     internal void DiscardRange(ulong start, ulong count)
     {
-        lock (_lock)
+        using (EnterExclusive())
         {
             if (start >= (ulong)_length || count == 0)
             {
@@ -219,7 +239,7 @@ public sealed class FileContent
     /// <returns><c>false</c> if <paramref name="budget"/> refused the allocation.</returns>
     internal bool TryWriteFrom(IntPtr source, ulong offset, uint length, MemoryHeadroomBudget budget)
     {
-        lock (_lock)
+        using (EnterExclusive())
         {
             if (budget.WouldExceed((ulong)WriteCostCore(offset, length)))
             {
@@ -424,15 +444,18 @@ public sealed class FileContent
 
     /// <summary>
     /// Copies <paramref name="length"/> bytes starting at <paramref name="offset"/> into the
-    /// native buffer <paramref name="destination"/>.
+    /// native buffer <paramref name="destination"/>. Bytes past <see cref="Length"/> (the content
+    /// shrank after the caller computed the range) are written as zero.
     /// </summary>
     /// <param name="offset">Zero-based byte offset into the content.</param>
     /// <param name="destination">Destination native buffer.</param>
     /// <param name="length">Number of bytes to copy.</param>
     public void ReadTo(ulong offset, IntPtr destination, uint length)
     {
-        lock (_lock)
+        using (EnterRead())
         {
+            ReadRegistered?.Invoke(this);
+
             var pos = (long)offset;
             var destOffset = 0;
             var remaining = (long)length;
@@ -442,14 +465,64 @@ public sealed class FileContent
                 var chunkIndex = (int)(pos / ChunkSize);
                 var chunkOffset = (int)(pos % ChunkSize);
                 var n = (int)Math.Min(remaining, ChunkSize - chunkOffset);
+                var chunk = ZeroChunk;
 
-                Marshal.Copy(_chunks[chunkIndex] ?? ZeroChunk, chunkOffset, IntPtr.Add(destination, destOffset), n);
+                // The caller clipped the range to the file size before this read was registered,
+                // so a truncation may have landed in between.
+                if (pos < _length)
+                {
+                    n = (int)Math.Min(n, _length - pos);
+                    chunk = _chunks[chunkIndex] ?? ZeroChunk;
+                }
+
+                Marshal.Copy(chunk, chunkOffset, IntPtr.Add(destination, destOffset), n);
 
                 pos += n;
                 destOffset += n;
                 remaining -= n;
             }
         }
+    }
+
+    /// <summary>
+    /// Registers a read that runs outside <see cref="_lock"/>. Until the returned lease is
+    /// disposed, no mutation can start, while other reads can. The holder must only read
+    /// <see cref="_chunks"/> and must not call a mutating member, which would wait for itself.
+    /// </summary>
+    /// <returns>The lease that ends the read when disposed.</returns>
+    private ReadLease EnterRead()
+    {
+        // Registering under the lock keeps new reads out while a mutation holds it, so a steady
+        // stream of reads cannot starve a writer.
+        lock (_lock)
+        {
+            Interlocked.Increment(ref _activeReaders);
+        }
+
+        return new ReadLease(this);
+    }
+
+    /// <summary>
+    /// Enters <see cref="_lock"/> for a mutation: once it returns, no other thread holds the lock
+    /// and no registered read is still copying.
+    /// </summary>
+    /// <returns>The scope that releases the lock when disposed.</returns>
+    private Lock.Scope EnterExclusive()
+    {
+        var scope = _lock.EnterScope();
+
+        // Readers leave without taking the lock, so waiting for them while holding it cannot
+        // deadlock. Only reads already copying are waited for, normally microseconds, so this
+        // spins and yields but never sleeps: Sleep(1) can cost a whole timer tick. The price is
+        // a busy core if a reader is stalled (paged-out content, an overloaded machine); an event
+        // to block on would add per-file state and a signal to every read.
+        var spinner = new SpinWait();
+        while (Volatile.Read(ref _activeReaders) != 0)
+        {
+            spinner.SpinOnce(sleep1Threshold: -1);
+        }
+
+        return scope;
     }
 
     /// <summary>
@@ -462,7 +535,7 @@ public sealed class FileContent
     /// <param name="length">Number of bytes to copy.</param>
     public void WriteFrom(IntPtr source, ulong offset, uint length)
     {
-        lock (_lock)
+        using (EnterExclusive())
         {
             WriteFromCore(source, offset, length);
         }
@@ -543,7 +616,7 @@ public sealed class FileContent
     /// </summary>
     internal long FillFromStream(Stream source, long count, MemoryHeadroomBudget budget)
     {
-        lock (_lock)
+        using (EnterExclusive())
         {
             var cost = SparseCost(0, Math.Min(count, _length));
             if (budget.WouldExceed((ulong)cost))
@@ -727,6 +800,12 @@ public sealed class FileContent
         return (int)capacity;
     }
 
+    /// <summary>
+    /// Copies <paramref name="data"/> into the content at <paramref name="offset"/> without any
+    /// locking. Only for an instance no other thread can see yet.
+    /// </summary>
+    /// <param name="offset">Zero-based byte offset into the content.</param>
+    /// <param name="data">The bytes to copy in; the range must lie within <see cref="Length"/>.</param>
     private void WriteManaged(long offset, ReadOnlySpan<byte> data)
     {
         var pos = offset;
@@ -789,6 +868,18 @@ public sealed class FileContent
         chunkIndex == _chunks.Count - 1
             ? TerminalCapacity(_length - (long)chunkIndex * ChunkSize)
             : ChunkSize;
+
+    /// <summary>
+    /// One registered read, as returned by <see cref="EnterRead"/>.
+    /// </summary>
+    /// <param name="content">The content being read.</param>
+    private readonly ref struct ReadLease(FileContent content)
+    {
+        /// <summary>
+        /// Ends the read. Call exactly once.
+        /// </summary>
+        public void Dispose() => Interlocked.Decrement(ref content._activeReaders);
+    }
 
     /// <summary>
     /// Read-only, seekable view over a <see cref="FileContent"/>'s leading bytes that reads
