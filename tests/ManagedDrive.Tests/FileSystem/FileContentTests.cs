@@ -533,6 +533,295 @@ public class FileContentTests
     }
 
     /// <summary>
+    /// A read in the middle of its copy must not keep other reads of the same content out.
+    /// </summary>
+    [Fact]
+    public async Task ReadTo_WhileAnotherReadIsCopying_Completes()
+    {
+        var content = FileContent.FromSpan([1, 2, 3], 512);
+        using var paused = new PausedRead(content);
+        var first = StartThread(() => ReadBytes(content, 0, 3));
+        paused.WaitUntilPaused();
+
+        var second = await StartThread(() => ReadBytes(content, 0, 3))
+            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.False(first.IsCompleted);
+        paused.Release();
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, second);
+        Assert.Equal(new byte[] { 1, 2, 3 }, await first.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// Every member that changes the chunks must wait until the reads in progress have finished,
+    /// and must not have changed anything they still have to copy.
+    /// </summary>
+    /// <param name="member">Name of the mutating member under test.</param>
+    [Theory]
+    [InlineData(nameof(FileContent.Resize))]
+    [InlineData(nameof(FileContent.TryResize))]
+    [InlineData(nameof(FileContent.DiscardRange))]
+    [InlineData(nameof(FileContent.WriteFrom))]
+    [InlineData(nameof(FileContent.TryWriteFrom))]
+    [InlineData(nameof(FileContent.FillFromStream))]
+    public async Task Mutation_WhileReadIsCopying_WaitsForTheReadToEnd(string member)
+    {
+        var content = FileContent.FromSpan([1, 2, 3], 512);
+        using var paused = new PausedRead(content);
+        var reader = StartThread(() => ReadBytes(content, 0, 3));
+        paused.WaitUntilPaused();
+
+        using var writerStarted = new ManualResetEventSlim();
+        var writer = StartThread(() =>
+        {
+            writerStarted.Set();
+            Mutate(content, member);
+            return true;
+        });
+        Assert.True(writerStarted.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        await Task.Delay(TimeSpan.FromMilliseconds(200), TestContext.Current.CancellationToken);
+
+        Assert.False(writer.IsCompleted);
+        Assert.Equal(512, content.Length);
+        paused.Release();
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, await reader.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        await writer.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    /// A range reaching past a shrunk content reads as zero there, including the bytes the shrink
+    /// left behind in the kept chunk, instead of throwing.
+    /// </summary>
+    [Fact]
+    public void ReadTo_RangeBeyondShrunkLength_PadsWithZeros()
+    {
+        var content = FileContent.FromSpan(Filled(FileContent.ChunkSize * 2, 7), FileContent.ChunkSize * 2);
+        content.Resize(512);
+
+        var bytes = ReadBytes(content, 0, FileContent.ChunkSize * 2);
+
+        var expected = new byte[FileContent.ChunkSize * 2];
+        Array.Fill(expected, (byte)7, 0, 512);
+        Assert.Equal(expected, bytes);
+    }
+
+    /// <summary>
+    /// A read overlapping whole-content overwrites sees one of them entirely, never a mixture.
+    /// </summary>
+    [Fact]
+    public async Task ReadTo_RacingOverwrites_NeverSeesATornWrite()
+    {
+        const int length = FileContent.ChunkSize * 4;
+        var content = FileContent.FromSpan(Filled(length, 1), length);
+        var first = Filled(length, 1);
+        var second = Filled(length, 2);
+
+        await RaceReadersAsync(
+            () =>
+            {
+                WriteBytes(content, 0, second);
+                WriteBytes(content, 0, first);
+            },
+            () =>
+            {
+                var bytes = ReadBytes(content, 0, length);
+                Assert.False(bytes.AsSpan().ContainsAnyExcept(bytes[0]));
+            });
+    }
+
+    /// <summary>
+    /// While the first chunk is released, reallocated, promoted to full size and the content
+    /// truncated again, a read sees the leading bytes either all discarded or all written.
+    /// </summary>
+    [Fact]
+    public async Task ReadTo_RacingResizeAndDiscard_SeesNoPartialState()
+    {
+        const int prefix = 512;
+        var content = FileContent.FromSpan(Filled(prefix, 7), prefix);
+        var head = Filled(prefix, 7);
+        var tail = Filled(1024, 9);
+
+        await RaceReadersAsync(
+            () =>
+            {
+                content.DiscardRange(0, prefix);
+                WriteBytes(content, 0, head);
+                content.Resize(FileContent.ChunkSize * 3);
+                WriteBytes(content, FileContent.ChunkSize * 2, tail);
+                content.Resize(prefix);
+            },
+            () =>
+            {
+                // Reaches past the truncated length, so it also races the clipping.
+                var bytes = ReadBytes(content, 0, FileContent.ChunkSize);
+                Assert.True(bytes[0] is 0 or 7);
+                Assert.False(bytes.AsSpan(0, prefix).ContainsAnyExcept(bytes[0]));
+                Assert.False(bytes.AsSpan(prefix).ContainsAnyExcept((byte)0));
+            });
+    }
+
+    /// <summary>
+    /// Calls the mutating member of <paramref name="content"/> named <paramref name="member"/>.
+    /// </summary>
+    /// <param name="content">The content to change; at least 512 bytes long.</param>
+    /// <param name="member">Name of the member to call.</param>
+    private static void Mutate(FileContent content, string member)
+    {
+        var budget = new MemoryHeadroomBudget(() => ulong.MaxValue);
+        var ptr = Marshal.AllocHGlobal(4);
+        try
+        {
+            Marshal.Copy(new byte[] { 9, 9, 9, 9 }, 0, ptr, 4);
+            switch (member)
+            {
+                case nameof(FileContent.Resize):
+                    content.Resize(1024);
+                    break;
+                case nameof(FileContent.TryResize):
+                    Assert.True(content.TryResize(1024, budget));
+                    break;
+                case nameof(FileContent.DiscardRange):
+                    content.DiscardRange(0, 4);
+                    break;
+                case nameof(FileContent.WriteFrom):
+                    content.WriteFrom(ptr, 0, 4);
+                    break;
+                case nameof(FileContent.TryWriteFrom):
+                    Assert.True(content.TryWriteFrom(ptr, 0, 4, budget));
+                    break;
+                case nameof(FileContent.FillFromStream):
+                    content.FillFromStream(new MemoryStream([9, 9, 9, 9]), 4, budget);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(member), member, null);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="read"/> repeatedly on several threads while <paramref name="write"/>
+    /// runs repeatedly on the calling thread, and rethrows the first failure of a reader. Writing
+    /// starts only once every reader is reading, so the two are sure to overlap.
+    /// </summary>
+    /// <param name="write">One round of mutations.</param>
+    /// <param name="read">One read and its assertions.</param>
+    private static async Task RaceReadersAsync(Action write, Action read)
+    {
+        const int readerCount = 4;
+        using var stop = new CancellationTokenSource();
+        using var reading = new CountdownEvent(readerCount);
+        var readers = Enumerable.Range(0, readerCount)
+            .Select(_ => StartThread(() =>
+            {
+                try
+                {
+                    read();
+                }
+                finally
+                {
+                    reading.Signal();
+                }
+
+                while (!stop.IsCancellationRequested)
+                {
+                    read();
+                }
+
+                return true;
+            }))
+            .ToArray();
+
+        try
+        {
+            Assert.True(reading.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+            for (var i = 0; i < 200; i++)
+            {
+                write();
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+        }
+
+        await Task.WhenAll(readers).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="body"/> on a dedicated thread, so a blocked one cannot starve the
+    /// thread pool, and surfaces its exception through the returned task.
+    /// </summary>
+    /// <param name="body">The work to run.</param>
+    /// <returns>The task completing with the result of <paramref name="body"/>.</returns>
+    private static Task<T> StartThread<T>(Func<T> body) =>
+        Task.Factory.StartNew(body, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    /// <summary>
+    /// Holds the first <see cref="FileContent.ReadTo"/> of one content inside the read, between
+    /// registering and copying, until <see cref="Release"/> or disposal.
+    /// </summary>
+    private sealed class PausedRead : IDisposable
+    {
+        /// <summary>
+        /// Set once the read has reached the pause.
+        /// </summary>
+        private readonly ManualResetEventSlim _paused = new();
+
+        /// <summary>
+        /// Set to let the paused read continue.
+        /// </summary>
+        private readonly ManualResetEventSlim _release = new();
+
+        /// <summary>
+        /// Non-zero once a read has been picked to pause.
+        /// </summary>
+        private int _taken;
+
+        /// <summary>
+        /// Installs the hook for <paramref name="content"/>. Reads of other contents, from tests
+        /// running in parallel, pass straight through.
+        /// </summary>
+        /// <param name="content">The content whose first read is paused.</param>
+        public PausedRead(FileContent content)
+        {
+            FileContent.ReadRegistered = read =>
+            {
+                if (read == content && Interlocked.Exchange(ref _taken, 1) == 0)
+                {
+                    _paused.Set();
+                    _release.Wait(TimeSpan.FromSeconds(30));
+                }
+            };
+        }
+
+        /// <summary>
+        /// Removes the hook and releases the read. The events are left to the garbage collector,
+        /// since the read may still be leaving its wait.
+        /// </summary>
+        public void Dispose()
+        {
+            FileContent.ReadRegistered = null;
+            Release();
+        }
+
+        /// <summary>
+        /// Lets the paused read continue.
+        /// </summary>
+        public void Release() => _release.Set();
+
+        /// <summary>
+        /// Blocks until a read has reached the pause.
+        /// </summary>
+        public void WaitUntilPaused() =>
+            Assert.True(_paused.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
     /// Write-only stream that runs a callback on its first write.
     /// </summary>
     /// <param name="onFirstWrite">The action to run when the first write arrives.</param>
