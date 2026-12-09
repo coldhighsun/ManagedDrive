@@ -91,7 +91,7 @@ WinFsp must be installed. The benchmark project auto-selects the first free driv
 dotnet run --project benchmarks/ManagedDrive.Benchmarks -c Release
 ```
 
-BenchmarkDotNet will prompt you to pick which benchmark class(es) to run (`SequentialReadWriteBenchmarks`, `RandomAccessBenchmarks`, `ConcurrentAccessBenchmarks`, or any combination). Results are written to `BenchmarkDotNet.Artifacts/results/` in the working directory.
+BenchmarkDotNet will prompt you to pick which benchmark class(es) to run (`SequentialReadWriteBenchmarks`, `RandomAccessBenchmarks`, `ConcurrentAccessBenchmarks`, `AppendWriteBenchmarks`, `SameFileReadBenchmarks`, or any combination). Results are written to `BenchmarkDotNet.Artifacts/results/` in the working directory.
 
 ---
 
@@ -181,4 +181,4 @@ dotnet test tests/ManagedDrive.Tests
 dotnet run --project benchmarks/ManagedDrive.Benchmarks -c Release
 ```
 
-BenchmarkDotNet 会提示你选择要运行的基准测试类（`SequentialReadWriteBenchmarks`、`RandomAccessBenchmarks`、`ConcurrentAccessBenchmarks`，或任意组合）。结果将写入工作目录下的 `BenchmarkDotNet.Artifacts/results/`。
+BenchmarkDotNet 会提示你选择要运行的基准测试类（`SequentialReadWriteBenchmarks`、`RandomAccessBenchmarks`、`ConcurrentAccessBenchmarks`、`AppendWriteBenchmarks`、`SameFileReadBenchmarks`，或任意组合）。结果将写入工作目录下的 `BenchmarkDotNet.Artifacts/results/`。

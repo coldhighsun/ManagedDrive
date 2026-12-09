@@ -5,5 +5,6 @@ BenchmarkSwitcher.FromTypes([
     typeof(SequentialReadWriteBenchmarks),
     typeof(RandomAccessBenchmarks),
     typeof(ConcurrentAccessBenchmarks),
-    typeof(AppendWriteBenchmarks)
+    typeof(AppendWriteBenchmarks),
+    typeof(SameFileReadBenchmarks)
 ]).Run(args);
