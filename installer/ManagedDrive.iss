@@ -292,13 +292,14 @@ begin
     exit;
   end;
 
-  if ResultCode <> 0 then
+  // 3010 (ERROR_SUCCESS_REBOOT_REQUIRED): installed, Windows only wants a restart to finish.
+  if (ResultCode <> 0) and (ResultCode <> 3010) then
   begin
     Log(Format('.NET 10 Desktop Runtime silent install returned exit code %d; falling back to manual prompt.', [ResultCode]));
     PromptForDotNetDesktopRuntime();
   end
   else
-    Log('.NET 10 Desktop Runtime installed successfully.');
+    Log(Format('.NET 10 Desktop Runtime installed successfully (exit code %d).', [ResultCode]));
 end;
 
 // Adds/removes {app} on the machine-wide PATH (HKLM, not HKCU) so "wingetx" resolves from any shell
