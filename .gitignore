@@ -489,6 +489,7 @@ $RECYCLE.BIN/
 # Inno Setup build inputs/outputs
 installer/publish-fx/
 installer/Output/
+installer/windowsdesktop-runtime-win-x64.exe
 
 # ReSharper / Rider per-project settings
 *.DotSettings

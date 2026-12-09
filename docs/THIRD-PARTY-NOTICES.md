@@ -9,6 +9,12 @@ ManagedDrive uses the following open-source software.
 - **License:** Dual-licensed under the GNU General Public License v2 (with a FUSE linking exception) or a commercial license. See [License.txt](https://github.com/winfsp/winfsp/blob/master/License.txt) and [winfsp.dev](https://winfsp.dev/) for the authoritative terms.
 - The `ManagedDrive-Setup-*.exe` installer bundles and redistributes the official, unmodified WinFsp installer (`winfsp-2.2.26323.msi`, downloaded from the [WinFsp v2.2 release](https://github.com/winfsp/winfsp/releases/tag/v2.2)) so it can be installed automatically alongside ManagedDrive.
 
+## .NET Desktop Runtime
+
+- **Copyright:** © .NET Foundation and Contributors / Microsoft Corporation
+- **License:** [.NET license information](https://github.com/dotnet/core/blob/main/license-information.md)
+- The `ManagedDrive-Setup-*-offline.exe` installer bundles and redistributes the official, unmodified .NET 10 Desktop Runtime installer (`windowsdesktop-runtime-win-x64.exe`, downloaded from Microsoft when the release is built).
+
 ## SharpCompress
 
 - **Package:** `SharpCompress` 0.50.4

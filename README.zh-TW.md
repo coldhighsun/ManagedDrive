@@ -6,7 +6,7 @@
 
 [![CI / Release](https://github.com/coldhighsun/ManagedDrive/actions/workflows/ci.yml/badge.svg)](https://github.com/coldhighsun/ManagedDrive/actions/workflows/ci.yml)
 [![Coverage](https://codecov.io/gh/coldhighsun/ManagedDrive/branch/main/graph/badge.svg)](https://codecov.io/gh/coldhighsun/ManagedDrive)
-[![Tests](https://img.shields.io/badge/tests-2817-brightgreen?logo=xunit)](tests/ManagedDrive.Tests)
+[![Tests](https://img.shields.io/badge/tests-2818-brightgreen?logo=xunit)](tests/ManagedDrive.Tests)
 [![Latest Release](https://img.shields.io/github/v/release/coldhighsun/ManagedDrive)](https://github.com/coldhighsun/ManagedDrive/releases/latest)
 [![Latest Pre-release](https://img.shields.io/github/v/release/coldhighsun/ManagedDrive?include_prereleases&label=pre-release)](https://github.com/coldhighsun/ManagedDrive/releases)
 [![WinGet](https://img.shields.io/winget/v/coldhighsun.ManagedDrive?logo=windowsterminal&label=winget)](https://github.com/microsoft/winget-pkgs/tree/master/manifests/c/coldhighsun/ManagedDrive)
@@ -102,7 +102,8 @@ winget install coldhighsun.ManagedDrive
 
 或前往 [Releases](https://github.com/coldhighsun/ManagedDrive/releases) 頁面手動下載，每個版本提供兩種安裝方式，擇一即可：
 
-- `ManagedDrive-Setup-X.Y.Z.exe` —— 引導式安裝程式。會自動偵測 WinFsp 和 .NET 10 桌面執行階段是否已安裝，若缺少 WinFsp 會靜默安裝內建的 WinFsp 安裝套件，若缺少 .NET 桌面執行階段會提示安裝，並將 ManagedDrive 安裝到 Program Files，建立開始功能表/桌面捷徑。推薦大多數使用者使用。
+- `ManagedDrive-Setup-X.Y.Z.exe` —— 引導式安裝程式。會自動偵測 WinFsp 和 .NET 10 桌面執行階段是否已安裝，若缺少 WinFsp 會靜默安裝內建的 WinFsp 安裝套件，若缺少 .NET 桌面執行階段會自動下載安裝，並將 ManagedDrive 安裝到 Program Files，建立開始功能表/桌面捷徑。推薦大多數使用者使用。
+- `ManagedDrive-Setup-X.Y.Z-offline.exe` —— 功能相同的安裝程式，另外內建 .NET 10 桌面執行階段，安裝時不需要網路連線。檔案大得多，適用於離線的電腦。應用程式內更新一律使用一般的安裝程式。
 - `ManagedDrive-vX.Y.Z-win-x64-portable.zip` —— 體積較小；需要另外安裝 WinFsp 和 [.NET 10 桌面執行階段](https://dotnet.microsoft.com/download/dotnet/10.0)。
 
 若使用 ZIP，解壓縮到任意資料夾後直接執行 `ManagedDrive.exe` 即可。`ManagedDrive.exe` 是單一檔案的可執行程式——ZIP 中還附有一個體積很小的 `winfsp-msil.dll`（WinFsp 的受控互通組件，無法封裝進單一檔案中），需與 exe 放在同一個資料夾。唯一會寫入登錄的操作是選用的「開機自動啟動」設定，除此之外不會寫入登錄。使用 ZIP 時仍需事先另外安裝 WinFsp（見下方環境需求）；安裝程式會自動處理這一步。

@@ -4,6 +4,11 @@
 ; output (the csproj default; no PublishSingleFile) into installer\publish-fx and dropping the WinFsp MSI into installer\):
 ;   iscc.exe /DAppVersion=1.2.3 installer\ManagedDrive.iss
 ;
+; Offline installer: also drop the .NET 10 Desktop Runtime installer into installer\ as
+; windowsdesktop-runtime-win-x64.exe and add /DOffline. It bundles that runtime instead of
+; downloading it, and its output name ends in "-offline".
+;   iscc.exe /DAppVersion=1.2.3 /DOffline installer\ManagedDrive.iss
+;
 ; AppVersion defaults to a placeholder so the script can still be compiled
 ; for local smoke-testing without passing /DAppVersion.
 #ifndef AppVersion
@@ -24,6 +29,12 @@
 ; Must match App.xaml.cs::SingleInstanceMutexName exactly - this is how Setup detects a running
 ; instance without shelling out to tasklist/wmic.
 #define AppMutexName "Global\ManagedDrive-4A7C2E1B-9F3D-4B8A-A1C5-3E6D2F0B8C9A"
+#define DotNetRuntimeInstallerName "windowsdesktop-runtime-win-x64.exe"
+#ifdef Offline
+  #define OutputSuffix "-offline"
+#else
+  #define OutputSuffix ""
+#endif
 
 [Setup]
 AppId={{9B6F0F1A-6E0D-4A6B-8C7E-6C6D9B0E5A11}
@@ -35,7 +46,7 @@ DefaultDirName={autopf}\ManagedDrive
 DefaultGroupName=ManagedDrive
 DisableProgramGroupPage=yes
 OutputDir=Output
-OutputBaseFilename=ManagedDrive-Setup-{#AppVersionTag}
+OutputBaseFilename=ManagedDrive-Setup-{#AppVersionTag}{#OutputSuffix}
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
@@ -68,8 +79,14 @@ Name: "chinesetraditional"; MessagesFile: "compiler:Languages\ChineseTraditional
 Name: "desktopicon"; Description: "Create a &desktop icon"; GroupDescription: "Additional icons:"; Flags: unchecked
 
 [Files]
-Source: "publish-fx\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+; The "dontcopy" files come first: with SolidCompression, ExtractTemporaryFile has to decompress
+; everything stored before the file it wants.
 Source: "{#WinFspMsiName}"; DestDir: "{tmp}"; Flags: dontcopy
+#ifdef Offline
+; Already compressed, so compressing it again would only cost time.
+Source: "{#DotNetRuntimeInstallerName}"; DestDir: "{tmp}"; Flags: dontcopy nocompression
+#endif
+Source: "publish-fx\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{group}\ManagedDrive"; Filename: "{app}\ManagedDrive.exe"
@@ -220,27 +237,46 @@ begin
   end;
 end;
 
-// Silently downloads and runs the official .NET 10 Desktop Runtime installer via the evergreen
-// link, mirroring InstallWinFspSilently() - unlike the WinFsp MSI this can't be bundled ahead of
-// time since "latest patch" changes over time and the installer is tens of MB. Falls back to
-// PromptForDotNetDesktopRuntime() if the download or the silent install itself fails, so a user
-// is never left with a silent no-op.
-procedure InstallDotNetDesktopRuntimeSilently();
+// Puts the .NET 10 Desktop Runtime installer into {tmp} and returns its path, or '' when that
+// failed. The offline Setup carries it; the online one downloads it via the evergreen link, so it
+// always gets the latest patch.
+function FetchDotNetDesktopRuntimeInstaller(): string;
+#ifdef Offline
+begin
+  ExtractTemporaryFile('{#DotNetRuntimeInstallerName}');
+  Result := ExpandConstant('{tmp}\{#DotNetRuntimeInstallerName}');
+end;
+#else
 var
   DownloadPath, ScriptPath, ScriptContent: string;
   ResultCode: Integer;
 begin
+  Result := '';
   WizardForm.StatusLabel.Caption := 'Downloading .NET 10 Desktop Runtime...';
 
   // Written to a temp .ps1 file (rather than passed inline via -Command) to avoid the quoting
   // headaches of nesting a PowerShell string literal inside a Pascal Script string literal.
-  DownloadPath := ExpandConstant('{tmp}\windowsdesktop-runtime-win-x64.exe');
+  DownloadPath := ExpandConstant('{tmp}\{#DotNetRuntimeInstallerName}');
   ScriptPath := ExpandConstant('{tmp}\download-dotnet-runtime.ps1');
   ScriptContent := Format('Invoke-WebRequest -Uri "%s" -OutFile "%s"', [DotNetDesktopRuntimeEvergreenUrl, DownloadPath]);
   SaveStringToFile(ScriptPath, ScriptContent, False);
 
-  if not Exec('powershell.exe', Format('-NoProfile -ExecutionPolicy Bypass -File "%s"', [ScriptPath]), '',
-    SW_HIDE, ewWaitUntilTerminated, ResultCode) or not FileExists(DownloadPath) then
+  if Exec('powershell.exe', Format('-NoProfile -ExecutionPolicy Bypass -File "%s"', [ScriptPath]), '',
+    SW_HIDE, ewWaitUntilTerminated, ResultCode) and FileExists(DownloadPath) then
+    Result := DownloadPath;
+end;
+#endif
+
+// Silently runs the official .NET 10 Desktop Runtime installer, mirroring
+// InstallWinFspSilently(). Falls back to PromptForDotNetDesktopRuntime() if getting or running the
+// installer fails, so a user is never left with a silent no-op.
+procedure InstallDotNetDesktopRuntimeSilently();
+var
+  InstallerPath: string;
+  ResultCode: Integer;
+begin
+  InstallerPath := FetchDotNetDesktopRuntimeInstaller();
+  if InstallerPath = '' then
   begin
     Log('Failed to download the .NET 10 Desktop Runtime installer; falling back to manual prompt.');
     PromptForDotNetDesktopRuntime();
@@ -249,7 +285,7 @@ begin
 
   WizardForm.StatusLabel.Caption := 'Installing .NET 10 Desktop Runtime...';
 
-  if not Exec(DownloadPath, '/install /quiet /norestart', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  if not Exec(InstallerPath, '/install /quiet /norestart', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
   begin
     Log('Failed to launch the .NET 10 Desktop Runtime installer: ' + SysErrorMessage(ResultCode));
     PromptForDotNetDesktopRuntime();

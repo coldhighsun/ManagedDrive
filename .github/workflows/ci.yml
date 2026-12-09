@@ -199,6 +199,30 @@ jobs:
           Copy-Item $env:WINFSP_MSI installer\
         shell: pwsh
 
+      - name: Download .NET Desktop Runtime installer
+        # Bundled by the offline Setup only. Takes the latest 10.0 patch at release time (no version to
+        # bump by hand) and verifies it against the release metadata's SHA-512 and its Authenticode signature.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $metadata = Invoke-RestMethod -Uri 'https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json'
+          $release = $metadata.releases | Where-Object { $_.'release-version' -eq $metadata.'latest-release' }
+          $file = $release.windowsdesktop.files | Where-Object { $_.name -eq 'windowsdesktop-runtime-win-x64.exe' }
+          if (-not $file) {
+            throw "windowsdesktop-runtime-win-x64.exe not found in the .NET release metadata."
+          }
+          $path = "installer\$($file.name)"
+          Invoke-WebRequest -Uri $file.url -OutFile $path
+          $actualHash = (Get-FileHash $path -Algorithm SHA512).Hash
+          if ($actualHash -ne $file.hash) {
+            throw ".NET Desktop Runtime checksum mismatch: expected $($file.hash), got $actualHash"
+          }
+          $signature = Get-AuthenticodeSignature $path
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw ".NET Desktop Runtime signature check failed: $($signature.Status) $($signature.SignerCertificate.Subject)"
+          }
+          Write-Output "Bundling .NET Desktop Runtime $($release.windowsdesktop.version)"
+        shell: pwsh
+
       - name: Install Inno Setup
         # Chocolatey's "innosetup" package tops out at 6.x; JRSoftware.InnoSetup.7 is the
         # separate winget package for Inno Setup 7. "--scope machine" keeps the install
@@ -210,7 +234,7 @@ jobs:
         run: winget install --id JRSoftware.InnoSetup.7 --source winget --scope machine --silent --accept-package-agreements --accept-source-agreements
         shell: pwsh
 
-      - name: Build installer
+      - name: Build installers (online and offline)
         run: |
           $iscc = Get-ChildItem -Path "$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:LOCALAPPDATA\Programs" `
             -Recurse -Filter "ISCC.exe" -ErrorAction SilentlyContinue |
@@ -219,14 +243,20 @@ jobs:
           if (-not $iscc) {
             throw "ISCC.exe (Inno Setup 7) not found after installing it."
           }
-          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "/DAppVersionTag=${{ steps.version.outputs.tag }}" installer\ManagedDrive.iss
+          foreach ($flavor in @(), @('/DOffline')) {
+            & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "/DAppVersionTag=${{ steps.version.outputs.tag }}" @flavor installer\ManagedDrive.iss
+            if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($flavor)" }
+          }
         shell: pwsh
 
       - name: Generate SHA256SUMS
         # Format is compatible with "sha256sum -c": lowercase hash, two spaces, bare file name, LF endings, no BOM.
         run: |
           $tag = "${{ steps.version.outputs.tag }}"
-          $files = @("ManagedDrive-$tag-win-x64-portable.zip", "installer/Output/ManagedDrive-Setup-$tag.exe")
+          $files = @(
+            "ManagedDrive-$tag-win-x64-portable.zip",
+            "installer/Output/ManagedDrive-Setup-$tag.exe",
+            "installer/Output/ManagedDrive-Setup-$tag-offline.exe")
           $lines = foreach ($file in $files) {
             $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $(Split-Path $file -Leaf)"
@@ -246,4 +276,5 @@ jobs:
           files: |
             ManagedDrive-${{ steps.version.outputs.tag }}-win-x64-portable.zip
             installer/Output/ManagedDrive-Setup-${{ steps.version.outputs.tag }}.exe
+            installer/Output/ManagedDrive-Setup-${{ steps.version.outputs.tag }}-offline.exe
             SHA256SUMS.txt

@@ -25,6 +25,11 @@ public sealed class UpdateCheckServiceTests : IDisposable
     private const string InstallerName = "ManagedDrive-Setup-v2.0.0.exe";
 
     /// <summary>
+    /// Name of the offline installer asset, which the app's own update must never pick.
+    /// </summary>
+    private const string OfflineInstallerName = "ManagedDrive-Setup-v2.0.0-offline.exe";
+
+    /// <summary>
     /// Name of the portable zip asset on the fake release.
     /// </summary>
     private const string PortableName = "ManagedDrive-v2.0.0-win-x64-portable.zip";
@@ -278,6 +283,17 @@ public sealed class UpdateCheckServiceTests : IDisposable
     public void InstallerAssetPattern_ReleaseWithInstallerAndPortableZip_SelectsInstaller()
     {
         var release = Release(InstallerName, PortableName);
+        var selector = new PatternAssetSelector(UpdateCheckService.InstallerAssetPattern);
+
+        var selected = selector.Select(release);
+
+        Assert.Equal(InstallerName, selected?.Name);
+    }
+
+    [Fact]
+    public void InstallerAssetPattern_ReleaseWithOfflineInstallerListedFirst_SelectsOnlineInstaller()
+    {
+        var release = Release(OfflineInstallerName, InstallerName, PortableName);
         var selector = new PatternAssetSelector(UpdateCheckService.InstallerAssetPattern);
 
         var selected = selector.Select(release);

@@ -137,13 +137,13 @@ No csproj sets `PublishSingleFile`; single-file is opt-in per publish via `-p:Pu
 
 ### Release pipeline
 
-`.github/workflows/ci.yml`: build + test on every push. `v*` tag → framework-dependent publish (`win-x64`, not self-contained) → GitHub Release with portable ZIP + Inno Setup installer. Installer bundles WinFsp MSI and auto-downloads .NET 10 Desktop Runtime if missing.
+`.github/workflows/ci.yml`: build + test on every push. `v*` tag → framework-dependent publish (`win-x64`, not self-contained) → GitHub Release with portable ZIP + two Inno Setup installers from the same `.iss`. Both bundle the WinFsp MSI; the regular one auto-downloads the .NET 10 Desktop Runtime if missing, the `-offline` one (`/DOffline`) bundles it, using the latest 10.0 patch at release time (CI checks its SHA-512 and signature). The app's self-update only selects the regular installer (`UpdateCheckService.InstallerAssetPattern`); keep the offline name from matching it.
 
 The Inno Setup installer does **not** use single-file builds: CI publishes App/Cli/Service/wingetx into `publish-installer/` (copied to `installer/publish-fx/`) without the flag, while the portable ZIP is built from `publish-fx/` with `-p:PublishSingleFile=true`.
 
 The helper service's `ImagePath` must be quoted (`Program Files` has a space): `sc.exe` strips one level of quotes, hence `HelperServiceBinPathArgument` in the `.iss`; `QuoteHelperServicePath` repairs the unquoted value older installers wrote.
 
-Local installer test: publish App/Cli/Service (no single-file flag) into `installer/publish-fx/`, then `iscc.exe /DAppVersion=0.0.0-test installer/ManagedDrive.iss`.
+Local installer test: publish App/Cli/Service (no single-file flag) into `installer/publish-fx/`, then `iscc.exe /DAppVersion=0.0.0-test installer/ManagedDrive.iss`. For the offline one, also put `windowsdesktop-runtime-win-x64.exe` into `installer/` and add `/DOffline`.
 
 ### Benchmarks
 
